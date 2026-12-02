@@ -1,0 +1,39 @@
+package com.formasiserver.domain.survey.repository;
+
+import com.formasiserver.domain.survey.entity.SurveyResponse;
+import com.formasiserver.domain.survey.entity.SurveyResponseStatus;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, Long> {
+
+    @Query("""
+            select response.status as status, count(response) as count
+            from SurveyResponse response
+            where response.survey.id = :surveyId
+                and (response.status = CONFIRMED
+                    or (response.status = IN_PROGRESS and response.expiresAt > :now))
+            group by response.status
+            """)
+    List<StatusCount> countRecruitmentByStatus(@Param("surveyId") long surveyId, @Param("now") Instant now);
+
+    Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
+            long surveyId, UUID userId, SurveyResponseStatus status);
+
+    Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdAndStatusAndExpiresAtAfterOrderByIdDesc(
+            long surveyId, UUID userId, SurveyResponseStatus status, Instant now);
+
+    Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdOrderByIdDesc(long surveyId, UUID userId);
+
+    interface StatusCount {
+
+        SurveyResponseStatus getStatus();
+
+        long getCount();
+    }
+}

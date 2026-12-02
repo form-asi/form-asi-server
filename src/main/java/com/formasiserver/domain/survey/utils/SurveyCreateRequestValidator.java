@@ -3,23 +3,10 @@ package com.formasiserver.domain.survey.utils;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.entity.SurveyMethod;
 import com.formasiserver.domain.survey.entity.SurveyPurposeCode;
-import com.formasiserver.domain.user.entity.profile.ChildrenCount;
-import com.formasiserver.domain.user.entity.profile.DriverLicense;
-import com.formasiserver.domain.user.entity.profile.Field;
-import com.formasiserver.domain.user.entity.profile.Gender;
-import com.formasiserver.domain.user.entity.profile.HouseholdComposition;
-import com.formasiserver.domain.user.entity.profile.HouseholdSize;
-import com.formasiserver.domain.user.entity.profile.MaritalStatus;
-import com.formasiserver.domain.user.entity.profile.Occupation;
-import com.formasiserver.domain.user.entity.profile.PetExperience;
-import com.formasiserver.domain.user.entity.profile.PetType;
-import com.formasiserver.domain.user.entity.profile.ProfileOption;
-import com.formasiserver.domain.user.entity.profile.Region;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.response.ErrorResponse.ValidationError;
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,19 +15,6 @@ import org.jspecify.annotations.Nullable;
 public final class SurveyCreateRequestValidator {
 
     private static final Set<Integer> DURATIONS = Set.of(1, 2, 3, 5, 7, 10, 15, 20, 30, 40, 50, 60);
-    private static final Map<String, ProfileOption[]> TARGET_OPTIONS = Map.ofEntries(
-            Map.entry("GENDER", Gender.values()),
-            Map.entry("OCCUPATION", Occupation.values()),
-            Map.entry("FIELD", Field.values()),
-            Map.entry("REGION", Region.values()),
-            Map.entry("HOUSEHOLD_COMPOSITION", HouseholdComposition.values()),
-            Map.entry("HOUSEHOLD_SIZE", HouseholdSize.values()),
-            Map.entry("MARITAL_STATUS", MaritalStatus.values()),
-            Map.entry("CHILDREN_COUNT", ChildrenCount.values()),
-            Map.entry("PET_EXPERIENCE", PetExperience.values()),
-            Map.entry("PET_TYPE", PetType.values()),
-            Map.entry("DRIVER_LICENSE", DriverLicense.values())
-    );
 
     private SurveyCreateRequestValidator() {
     }
@@ -95,10 +69,8 @@ public final class SurveyCreateRequestValidator {
     private static void validateConditions(List<ValidationError> errors, Map<String, Set<String>> conditions) {
         for (var entry : conditions.entrySet()) {
             String item = entry.getKey();
-            ProfileOption[] options = item == null ? null : TARGET_OPTIONS.get(item);
             Set<String> values = entry.getValue();
-            if (options == null || values == null || values.stream()
-                    .anyMatch(value -> Arrays.stream(options).noneMatch(option -> option.name().equals(value)))) {
+            if (values == null || !SurveyTargetItem.accepts(item, values)) {
                 errors.add(new ValidationError("targetConditions", "대상 조건의 항목에 맞는 선택지를 골라주세요."));
                 return;
             }

@@ -3,12 +3,16 @@ package com.formasiserver.domain.survey.controller;
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.service.SurveyDetailService;
 import com.formasiserver.domain.survey.service.SurveyRegistrationService;
 import com.formasiserver.global.response.BaseResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,6 +25,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class SurveyController implements SurveyApi {
 
     private final SurveyRegistrationService surveyRegistrationService;
+    private final SurveyDetailService surveyDetailService;
+
+    @Override
+    @GetMapping("/{surveyId}")
+    public BaseResponse<SurveyDetailResponse> detail(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId) {
+        return BaseResponse.success(surveyDetailService.getDetail(principal.userId(), surveyId));
+    }
 
     @Override
     @PostMapping

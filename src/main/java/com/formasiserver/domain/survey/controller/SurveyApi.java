@@ -5,6 +5,7 @@ import static com.formasiserver.global.config.SwaggerConfig.BEARER_AUTH;
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
 import com.formasiserver.global.response.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -15,6 +16,18 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 @Tag(name = "Survey", description = "설문을 등록하고 관리합니다.")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface SurveyApi {
+
+    @Operation(summary = "설문 상세 조회", description = """
+            설문 정보, 모집 현황, 프로필 매칭과 내 응답 슬롯 상태를 조회합니다.
+            버튼의 활성 여부는 `startAction.enabled`와 `certificationAction.enabled`를 사용합니다.
+            인증 버튼이 활성 상태여도 `reason`이 `START_REQUIRED`이면 화면을 이동하지 않고
+            “설문을 먼저 시작해 주세요”를 표시합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "설문 상세 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "설문을 찾을 수 없습니다.")
+    BaseResponse<SurveyDetailResponse> detail(@Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
 
     @Operation(summary = "설문 공개 등록", description = """
             활성 회원이 설문을 바로 공개합니다. 필요한 도움 시간은 소요 시간과 목표 인원의 곱이며,
