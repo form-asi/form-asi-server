@@ -25,10 +25,21 @@ public class TimeTransfer extends BaseTimeEntity {
     @Column(name = "survey_id")
     private Long surveyId;
 
+    @Column(name = "response_id")
+    private Long responseId;
+
     public static TimeTransfer forSurveyRegistration(long surveyId) {
         TimeTransfer transfer = new TimeTransfer();
         transfer.type = "SURVEY_REGISTERED";
         transfer.surveyId = surveyId;
+        return transfer;
+    }
+
+    public static TimeTransfer forSurveyResponse(long surveyId, long responseId) {
+        TimeTransfer transfer = new TimeTransfer();
+        transfer.type = "SURVEY_RESPONSE_CONFIRMED";
+        transfer.surveyId = surveyId;
+        transfer.responseId = responseId;
         return transfer;
     }
 }

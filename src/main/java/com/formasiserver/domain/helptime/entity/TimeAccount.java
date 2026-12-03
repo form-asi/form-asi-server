@@ -4,6 +4,7 @@ import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.user.entity.User;
 import com.formasiserver.global.entity.BaseTimeEntity;
 import com.formasiserver.global.exception.ApiException;
+import com.formasiserver.global.exception.ErrorCode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -44,8 +45,29 @@ public class TimeAccount extends BaseTimeEntity {
     @Column(name = "bonus_balance", nullable = false)
     private int bonusBalance;
 
+    public static TimeAccount forUser(User user) {
+        TimeAccount account = new TimeAccount();
+        account.ownerType = "USER";
+        account.user = user;
+        return account;
+    }
+
     public long getBalanceMinutes() {
         return (long) balance + bonusBalance;
+    }
+
+    public int spendSurveyReserve(int minutes) {
+        if (getBalanceMinutes() < minutes) {
+            throw new ApiException(ErrorCode.INTERNAL_SERVER_ERROR);
+        }
+        int usedBonus = Math.min(minutes, bonusBalance);
+        bonusBalance -= usedBonus;
+        balance -= minutes - usedBonus;
+        return usedBonus;
+    }
+
+    public void earnSurveyMinutes(int minutes) {
+        balance = Math.addExact(balance, minutes);
     }
 
     public TimeAccount reserveForSurvey(Survey survey, int requiredMinutes, boolean bonusActive) {

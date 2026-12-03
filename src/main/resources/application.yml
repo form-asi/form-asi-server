@@ -41,3 +41,8 @@ auth:
 springdoc:
   swagger-ui:
     path: /api-docs
+
+survey:
+  screenshot:
+    bucket: ${SURVEY_SCREENSHOT_S3_BUCKET:}
+    region: ${AWS_REGION:}

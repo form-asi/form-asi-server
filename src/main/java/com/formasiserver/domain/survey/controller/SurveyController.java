@@ -2,13 +2,21 @@ package com.formasiserver.domain.survey.controller;
 
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
+import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
-import com.formasiserver.domain.survey.service.SurveyRegistrationService;
+import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
+import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
+import com.formasiserver.domain.survey.service.SurveyService;
 import com.formasiserver.global.response.BaseResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,13 +28,44 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/surveys")
 public class SurveyController implements SurveyApi {
 
-    private final SurveyRegistrationService surveyRegistrationService;
+    private final SurveyService surveyService;
+
+    @Override
+    @GetMapping("/{surveyId}")
+    public BaseResponse<SurveyDetailResponse> detail(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId) {
+        return BaseResponse.success(surveyService.getDetail(principal.userId(), surveyId));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/responses/start")
+    public BaseResponse<SurveyStartResponse> start(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId) {
+        return BaseResponse.success(surveyService.start(principal.userId(), surveyId));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/responses/{responseId}/uploads")
+    public BaseResponse<SurveyScreenshotUploadResponse> createScreenshotUpload(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId,
+            @PathVariable("responseId") long responseId, @Valid @RequestBody SurveyScreenshotUploadRequest request) {
+        return BaseResponse.success(surveyService.createScreenshotUpload(
+                principal.userId(), surveyId, responseId, request.contentType()));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/responses/{responseId}/submit")
+    public BaseResponse<SurveySubmitResponse> submit(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId, @PathVariable("responseId") long responseId,
+            @Valid @RequestBody SurveySubmitRequest request) {
+        return BaseResponse.success(surveyService.submit(principal.userId(), surveyId, responseId, request));
+    }
 
     @Override
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public BaseResponse<SurveyCreateResponse> register(@AuthenticationPrincipal AuthenticatedUser principal,
             @Valid @RequestBody SurveyCreateRequest request) {
-        return BaseResponse.success(surveyRegistrationService.register(principal.userId(), request));
+        return BaseResponse.success(surveyService.register(principal.userId(), request));
     }
 }

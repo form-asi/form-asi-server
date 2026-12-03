@@ -1,0 +1,522 @@
+package com.formasiserver.domain.survey.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.formasiserver.domain.auth.jwt.JwtProvider;
+import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
+import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
+import com.formasiserver.global.exception.ApiException;
+import com.formasiserver.global.exception.ErrorCode;
+import com.jayway.jsonpath.JsonPath;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class SurveyStartTest {
+
+    private static final String START = "/api/v1/surveys/{surveyId}/responses/start";
+    private static final String UPLOAD = "/api/v1/surveys/{surveyId}/responses/{responseId}/uploads";
+    private static final String SUBMIT = "/api/v1/surveys/{surveyId}/responses/{responseId}/submit";
+    private static final String OBJECT_KEY = "screenshot-key";
+
+    @Autowired
+    private MockMvc mvc;
+    @Autowired
+    private JwtProvider jwtProvider;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+    @MockitoBean
+    private AuthTokenRedisRepository tokenRepository;
+    @MockitoBean
+    private SurveyScreenshotStorage screenshotStorage;
+
+    private final List<UUID> users = new ArrayList<>();
+    private final List<Long> surveys = new ArrayList<>();
+
+    @AfterEach
+    void cleanUp() {
+        for (long surveyId : surveys) {
+            jdbcTemplate.update("""
+                    DELETE FROM time_transaction WHERE time_transfer_id IN
+                        (SELECT id FROM time_transfer WHERE survey_id = ?)
+                    """, surveyId);
+            jdbcTemplate.update("DELETE FROM time_transfer WHERE survey_id = ?", surveyId);
+            jdbcTemplate.update("DELETE FROM time_account WHERE survey_id = ?", surveyId);
+            jdbcTemplate.update("DELETE FROM survey_response WHERE survey_id = ?", surveyId);
+            jdbcTemplate.update("DELETE FROM survey_target_condition WHERE survey_id = ?", surveyId);
+            jdbcTemplate.update("DELETE FROM survey WHERE id = ?", surveyId);
+        }
+        for (UUID userId : users) {
+            jdbcTemplate.update("DELETE FROM time_account WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM user_profile WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM users WHERE user_id = ?", userId);
+        }
+    }
+
+    @Test
+    void reopensAValidSlotWithoutExtendingItAndCanStartAgainAfterExpiry() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 1, 1);
+        UUID participant = member("ACTIVE");
+        long firstId = responseId(start(surveyId, participant).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.externalUrl").value("https://example.com/form"))
+                .andExpect(jsonPath("$.data.expiresAt").doesNotExist()).andReturn());
+        OffsetDateTime startedAt = jdbcTemplate.queryForObject(
+                "SELECT started_at FROM survey_response WHERE id = ?", OffsetDateTime.class, firstId);
+        OffsetDateTime expiresAt = expiresAt(firstId);
+        assertThat(expiresAt).isEqualTo(startedAt.plusMinutes(5));
+
+        start(surveyId, participant).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.responseId").value(firstId));
+        assertThat(expiresAt(firstId)).isEqualTo(expiresAt);
+        assertThat(slotCount(surveyId)).isEqualTo(1);
+
+        jdbcTemplate.update("UPDATE survey_response SET started_at = now() - interval '5 minutes', expires_at = now() "
+                + "WHERE id = ?", firstId);
+        jdbcTemplate.update("UPDATE survey SET duration_minutes = 6 WHERE id = ?", surveyId);
+        long nextId = responseId(start(surveyId, participant).andExpect(status().isOk()).andReturn());
+        assertThat(nextId).isNotEqualTo(firstId);
+        assertThat(slotCount(surveyId)).isEqualTo(2);
+        OffsetDateTime nextStartedAt = jdbcTemplate.queryForObject(
+                "SELECT started_at FROM survey_response WHERE id = ?", OffsetDateTime.class, nextId);
+        assertThat(expiresAt(nextId)).isEqualTo(nextStartedAt.plusMinutes(12));
+    }
+
+    @Test
+    void checksAuthenticationAndEligibilityBeforeReturningTheLink() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+
+        mvc.perform(post(START, surveyId)).andExpect(status().isUnauthorized());
+        start(surveyId, member("PENDING")).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("PROFILE_REQUIRED"));
+        start(surveyId, owner).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("OWN_SURVEY"));
+        start(Long.MAX_VALUE, participant).andExpect(status().isNotFound());
+
+        jdbcTemplate.update("""
+                INSERT INTO survey_target_condition (survey_id, item, value, created_at, updated_at)
+                VALUES (?, 'REGION', 'BUSAN', now(), now())
+                """, surveyId);
+        start(surveyId, participant).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("PROFILE_MISMATCH"))
+                .andExpect(jsonPath("$.data.externalUrl").doesNotExist());
+        assertThat(slotCount(surveyId)).isZero();
+
+        jdbcTemplate.update("UPDATE user_profile SET region = 'BUSAN' WHERE user_id = ?", participant);
+        start(surveyId, participant).andExpect(status().isOk());
+        jdbcTemplate.update("UPDATE survey_response SET status = 'CONFIRMED' WHERE survey_id = ?", surveyId);
+        start(surveyId, participant).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("ALREADY_RESPONDED"));
+        jdbcTemplate.update("UPDATE survey SET target_count = 1 WHERE id = ?", surveyId);
+        start(surveyId, member("ACTIVE")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SURVEY_CLOSED"));
+        assertThat(slotCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void onlyOneParticipantCanAcquireTheLastSlotConcurrently() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 1, 5);
+        List<MvcResult> results = startTogether(surveyId, member("ACTIVE"), member("ACTIVE"));
+
+        assertThat(results).extracting(result -> result.getResponse().getStatus())
+                .containsExactlyInAnyOrder(200, 409);
+        MvcResult rejected = results.stream().filter(result -> result.getResponse().getStatus() == 409)
+                .findFirst().orElseThrow();
+        assertThat(JsonPath.<String>read(rejected.getResponse().getContentAsString(), "$.error.code"))
+                .isEqualTo("NO_SLOT_AVAILABLE");
+        assertThat(slotCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentRequestsFromTheSameUserReturnTheSameSlot() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 2, 5);
+        UUID participant = member("ACTIVE");
+        List<MvcResult> results = startTogether(surveyId, participant, participant);
+
+        assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactly(200, 200);
+        assertThat(responseId(results.getFirst())).isEqualTo(responseId(results.getLast()));
+        assertThat(slotCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void issuesScreenshotUploadForAnOwnedSlotEvenAfterItsExpiryWhileTheSurveyIsOpen() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 1, 5);
+        UUID participant = member("ACTIVE");
+        long responseId = responseId(start(surveyId, participant).andExpect(status().isOk()).andReturn());
+        jdbcTemplate.update("UPDATE survey_response SET started_at = now() - interval '15 minutes', expires_at = now() "
+                + "WHERE id = ?", responseId);
+        when(screenshotStorage.presignUpload(surveyId, responseId, "image/png")).thenReturn(
+                new SurveyScreenshotUploadResponse("https://example.com/upload", "screenshot-key",
+                        Map.of("if-none-match", "*"), Instant.now().plusSeconds(300)));
+
+        upload(surveyId, responseId, participant, "image/png", 10 * 1024 * 1024)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.uploadUrl").value("https://example.com/upload"))
+                .andExpect(jsonPath("$.data.objectKey").value("screenshot-key"))
+                .andExpect(jsonPath("$.data.headers['if-none-match']").value("*"));
+        assertThat(slotCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsUnauthorizedInvalidOrIneligibleScreenshotUploadRequestsBeforeSigning() throws Exception {
+        UUID author = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(author, 1, 5);
+        long otherSurveyId = survey(author, 1, 5);
+        long responseId = responseId(start(surveyId, participant).andExpect(status().isOk()).andReturn());
+
+        mvc.perform(post(UPLOAD, surveyId, responseId)).andExpect(status().isUnauthorized());
+        upload(surveyId, responseId, author, "image/png", 500).andExpect(status().isNotFound());
+        upload(otherSurveyId, responseId, participant, "image/png", 500).andExpect(status().isNotFound());
+        upload(surveyId, responseId, participant, "image/gif", 500).andExpect(status().isBadRequest());
+        upload(surveyId, responseId, participant, "image/png", 10 * 1024 * 1024 + 1)
+                .andExpect(status().isBadRequest());
+
+        jdbcTemplate.update("UPDATE survey_response SET status = 'CONFIRMED' WHERE id = ?", responseId);
+        upload(surveyId, responseId, participant, "image/png", 500).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("ALREADY_RESPONDED"));
+        verifyNoInteractions(screenshotStorage);
+    }
+
+    @Test
+    void simultaneousSubmissionsPayOnceAndCloseTheSurveyWhenTheGoalIsReached() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 1, 5);
+        reserve(surveyId, 3, 2);
+        UUID participant = member("ACTIVE");
+        long slot = startSlot(surveyId, participant);
+
+        List<MvcResult> results = runTogether(() -> submit(surveyId, slot, participant).andReturn(),
+                () -> submit(surveyId, slot, participant).andReturn());
+
+        for (MvcResult result : results) {
+            assertThat(result.getResponse().getStatus()).isEqualTo(200);
+            String body = result.getResponse().getContentAsString();
+            assertThat(JsonPath.<String>read(body, "$.data.status")).isEqualTo("CONFIRMED");
+            assertThat(JsonPath.<Integer>read(body, "$.data.paidMinutes")).isEqualTo(5);
+            assertThat(JsonPath.<Integer>read(body, "$.data.balanceMinutes")).isEqualTo(5);
+        }
+        verify(screenshotStorage, times(1)).validateUploadedObject(surveyId, slot, OBJECT_KEY);
+        assertThat(transferCount(surveyId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForMap("""
+                SELECT status, screenshot_key, perceived_duration, actual_duration_seconds
+                FROM survey_response WHERE id = ?
+                """, slot)).containsEntry("status", "CONFIRMED").containsEntry("screenshot_key", OBJECT_KEY)
+                .containsEntry("perceived_duration", "ABOUT_THE_SAME")
+                .hasEntrySatisfying("actual_duration_seconds",
+                        seconds -> assertThat((Long) seconds).isNotNegative());
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT status FROM survey WHERE id = ? AND closed_at IS NOT NULL
+                """, String.class, surveyId)).isEqualTo("GOAL_REACHED");
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT a.owner_type, t.amount, t.bonus_amount, t.balance_after
+                FROM time_transaction t JOIN time_transfer f ON f.id = t.time_transfer_id
+                JOIN time_account a ON a.id = t.time_account_id WHERE f.response_id = ? ORDER BY a.owner_type
+                """, slot)).containsExactly(
+                Map.of("owner_type", "SURVEY", "amount", -3, "bonus_amount", -2, "balance_after", 0L),
+                Map.of("owner_type", "USER", "amount", 5, "bonus_amount", 0, "balance_after", 5L));
+    }
+
+    @Test
+    void rejectsInvalidImagesAndRollsBackAConfirmationWhenTheReserveCannotPay() throws Exception {
+        UUID author = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(author, 1, 5);
+        reserve(surveyId, 1, 3);
+        long slot = startSlot(surveyId, participant);
+
+        mvc.perform(post(SUBMIT, surveyId, slot)).andExpect(status().isUnauthorized());
+        submit(surveyId, slot, author).andExpect(status().isNotFound());
+        mvc.perform(post(SUBMIT, surveyId, slot)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(participant).value())
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"objectKey":"screenshot-key"}
+                        """)).andExpect(status().isBadRequest());
+        verifyNoInteractions(screenshotStorage);
+        doThrow(new ApiException(ErrorCode.INVALID_SCREENSHOT)).doNothing().when(screenshotStorage)
+                .validateUploadedObject(surveyId, slot, OBJECT_KEY);
+        submit(surveyId, slot, participant).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_SCREENSHOT"));
+        submit(surveyId, slot, participant).andExpect(status().isInternalServerError());
+
+        assertThat(transferCount(surveyId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT status FROM survey_response WHERE id = ? AND submitted_at IS NULL AND screenshot_key IS NULL
+                """, String.class, slot)).isEqualTo("IN_PROGRESS");
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT balance + bonus_balance FROM time_account WHERE survey_id = ?
+                """, Integer.class, surveyId)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM time_account WHERE user_id = ?
+                """, Long.class, participant)).isZero();
+    }
+
+    @Test
+    void acceptsALateSubmissionWithSpaceAndReleasesTheSameUsersNewerSlot() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 2, 5);
+        reserve(surveyId, 10, 0);
+        UUID participant = member("ACTIVE");
+        long oldSlot = startSlot(surveyId, participant);
+        expire(oldSlot);
+        long newSlot = startSlot(surveyId, participant);
+
+        submit(surveyId, oldSlot, participant).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+        submit(surveyId, newSlot, participant).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("ALREADY_RESPONDED"));
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM survey_response WHERE id = ?", String.class, newSlot))
+                .isEqualTo("EXPIRED");
+        assertThat(transferCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void recordsAnUnpaidRejectionWhenALateSlotHasBeenTaken() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 1, 5);
+        UUID late = member("ACTIVE");
+        long expiredSlot = startSlot(surveyId, late);
+        expire(expiredSlot);
+        startSlot(surveyId, member("ACTIVE"));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            submit(surveyId, expiredSlot, late).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                    .andExpect(jsonPath("$.data.paidMinutes").value(0))
+                    .andExpect(jsonPath("$.data.rejectionReason").value("SLOT_UNAVAILABLE"));
+        }
+        verify(screenshotStorage, times(1)).validateUploadedObject(surveyId, expiredSlot, OBJECT_KEY);
+        assertThat(transferCount(surveyId)).isZero();
+    }
+
+    @Test
+    void aLateParticipantCanFinishSubmittingAfterAnotherParticipantReachesTheGoal() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 1, 5);
+        reserve(surveyId, 5, 0);
+        UUID late = member("ACTIVE");
+        UUID winner = member("ACTIVE");
+        long expiredSlot = startSlot(surveyId, late);
+        expire(expiredSlot);
+        long winningSlot = startSlot(surveyId, winner);
+        submit(surveyId, winningSlot, winner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+        when(screenshotStorage.presignUpload(surveyId, expiredSlot, "image/png")).thenReturn(
+                new SurveyScreenshotUploadResponse("https://example.com/upload", OBJECT_KEY,
+                        Map.of("if-none-match", "*"), Instant.now().plusSeconds(300)));
+
+        upload(surveyId, expiredSlot, late, "image/png", 500).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.objectKey").value(OBJECT_KEY));
+        submit(surveyId, expiredSlot, late).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"));
+        assertThat(transferCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void onlySlotsStillValidAfterEarlyClosureArePaid() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 2, 5);
+        reserve(surveyId, 5, 0);
+        UUID activeParticipant = member("ACTIVE");
+        UUID expiredParticipant = member("ACTIVE");
+        long validSlot = startSlot(surveyId, activeParticipant);
+        long expiredSlot = startSlot(surveyId, expiredParticipant);
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED', closed_at = now() WHERE id = ?", surveyId);
+        expire(expiredSlot);
+
+        submit(surveyId, validSlot, activeParticipant).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+        submit(surveyId, expiredSlot, expiredParticipant).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"));
+        assertThat(transferCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void countsKoreanDayEarningsAndActiveSlotsButLetsTheLastSurveyPayInFull() throws Exception {
+        UUID author = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long priorSurvey = survey(author, 1, 10);
+        long surveyId = survey(author, 1, 30);
+        long nextSurvey = survey(author, 1, 5);
+        reserve(surveyId, 30, 0);
+        jdbcTemplate.update("UPDATE survey SET pay_minutes = 30 WHERE id = ?", surveyId);
+        long priorSlot = startSlot(priorSurvey, participant);
+        ZoneId zone = ZoneId.of("Asia/Seoul");
+        OffsetDateTime midnight = LocalDate.now(zone).atStartOfDay(zone).toOffsetDateTime();
+        jdbcTemplate.update("""
+                UPDATE survey_response SET status = 'CONFIRMED', submitted_at = ?, paid_minutes = 200 WHERE id = ?
+                """, midnight.minusSeconds(1), priorSlot);
+        long slot = startSlot(surveyId, participant);
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = ?, paid_minutes = 190 WHERE id = ?",
+                midnight, priorSlot);
+
+        start(surveyId, participant).andExpect(status().isOk()).andExpect(jsonPath("$.data.responseId").value(slot));
+        assertDailyLimit(nextSurvey, participant);
+        submit(surveyId, slot, participant).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.paidMinutes").value(30));
+        assertDailyLimit(nextSurvey, participant);
+        assertThat(slotCount(nextSurvey)).isZero();
+
+        jdbcTemplate.update("UPDATE survey_response SET paid_minutes = 170 WHERE id = ?", priorSlot);
+        assertDailyLimit(nextSurvey, participant);
+        jdbcTemplate.update("UPDATE survey_response SET paid_minutes = 169 WHERE id = ?", priorSlot);
+        start(nextSurvey, participant).andExpect(status().isOk());
+    }
+
+    @Test
+    void concurrentStartsForDifferentSurveysCannotBothUseTheSameRemainingAllowance() throws Exception {
+        UUID author = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long pending = survey(author, 1, 190);
+        long first = survey(author, 1, 30);
+        long second = survey(author, 1, 30);
+        long pendingSlot = startSlot(pending, participant);
+
+        List<MvcResult> results = runTogether(() -> start(first, participant).andReturn(),
+                () -> start(second, participant).andReturn());
+
+        assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
+        assertThat(slotCount(first) + slotCount(second)).isEqualTo(1);
+        expire(pendingSlot);
+        start(slotCount(first) == 0 ? first : second, participant).andExpect(status().isOk());
+    }
+
+    private void assertDailyLimit(long surveyId, UUID userId) throws Exception {
+        start(surveyId, userId).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("DAILY_HELP_TIME_LIMIT_REACHED"))
+                .andExpect(jsonPath("$.data.externalUrl").doesNotExist());
+    }
+
+    private void reserve(long surveyId, int balance, int bonus) {
+        jdbcTemplate.update("""
+                INSERT INTO time_account (survey_id, owner_type, balance, bonus_balance, created_at, updated_at)
+                VALUES (?, 'SURVEY', ?, ?, now(), now())
+                """, surveyId, balance, bonus);
+    }
+
+    private long transferCount(long surveyId) {
+        return jdbcTemplate.queryForObject("SELECT count(*) FROM time_transfer WHERE survey_id = ?", Long.class, surveyId);
+    }
+
+    private void expire(long slot) {
+        jdbcTemplate.update("""
+                UPDATE survey_response SET started_at = now() - interval '15 minutes', expires_at = now() WHERE id = ?
+                """, slot);
+    }
+
+    private ResultActions submit(long surveyId, long slot, UUID userId) throws Exception {
+        return mvc.perform(post(SUBMIT, surveyId, slot)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"objectKey":"%s", "perceivedDuration":"ABOUT_THE_SAME"}
+                        """.formatted(OBJECT_KEY)));
+    }
+
+    private long startSlot(long surveyId, UUID userId) throws Exception {
+        return responseId(start(surveyId, userId).andExpect(status().isOk()).andReturn());
+    }
+
+    private ResultActions upload(long surveyId, long responseId, UUID userId, String contentType, long sizeBytes)
+            throws Exception {
+        return mvc.perform(post(UPLOAD, surveyId, responseId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"contentType":"%s", "sizeBytes":%d}
+                        """.formatted(contentType, sizeBytes)));
+    }
+
+    private List<MvcResult> startTogether(long surveyId, UUID first, UUID second) throws Exception {
+        return runTogether(() -> start(surveyId, first).andReturn(), () -> start(surveyId, second).andReturn());
+    }
+
+    private List<MvcResult> runTogether(Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var firstRequest = executor.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return first.call();
+            });
+            var secondRequest = executor.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return second.call();
+            });
+            return List.of(firstRequest.get(10, TimeUnit.SECONDS), secondRequest.get(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private ResultActions start(long surveyId, UUID userId) throws Exception {
+        String access = jwtProvider.issueAccessToken(userId).value();
+        return mvc.perform(post(START, surveyId).header(HttpHeaders.AUTHORIZATION, "Bearer " + access));
+    }
+
+    private static long responseId(MvcResult result) throws Exception {
+        return JsonPath.<Number>read(result.getResponse().getContentAsString(), "$.data.responseId").longValue();
+    }
+
+    private OffsetDateTime expiresAt(long responseId) {
+        return jdbcTemplate.queryForObject("SELECT expires_at FROM survey_response WHERE id = ?",
+                OffsetDateTime.class, responseId);
+    }
+
+    private long slotCount(long surveyId) {
+        return jdbcTemplate.queryForObject("SELECT count(*) FROM survey_response WHERE survey_id = ?",
+                Long.class, surveyId);
+    }
+
+    private UUID member(String status) {
+        UUID userId = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO users (user_id, kakao_id, birth_date, role, status, created_at, updated_at)
+                VALUES (?, ?, DATE '2000-01-01', 'USER', ?, now(), now())
+                """, userId, userId.toString(), status);
+        users.add(userId);
+        if (status.equals("ACTIVE")) {
+            jdbcTemplate.update("""
+                    INSERT INTO user_profile (user_id, gender, job, region, created_at, updated_at)
+                    VALUES (?, 'FEMALE', 'EMPLOYEE', 'SEOUL', now(), now())
+                    """, userId);
+        }
+        return userId;
+    }
+
+    private long survey(UUID owner, int targetCount, int durationMinutes) {
+        long surveyId = jdbcTemplate.queryForObject("""
+                INSERT INTO survey (user_id, title, external_url, status, target_count, duration_minutes, pay_minutes,
+                    target_description, created_at, updated_at)
+                VALUES (?, '업무 도구 조사', 'https://example.com/form', 'OPEN', ?, ?, 5, '업무 도구를 사용해 본 분',
+                    now(), now()) RETURNING id
+                """, Long.class, owner, targetCount, durationMinutes);
+        surveys.add(surveyId);
+        return surveyId;
+    }
+}
