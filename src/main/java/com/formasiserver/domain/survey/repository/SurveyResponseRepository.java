@@ -22,6 +22,8 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
             """)
     List<StatusCount> countRecruitmentByStatus(@Param("surveyId") long surveyId, @Param("now") Instant now);
 
+    Optional<SurveyResponse> findByIdAndSurvey_IdAndUser_UserId(long id, long surveyId, UUID userId);
+
     Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
             long surveyId, UUID userId, SurveyResponseStatus status);
 

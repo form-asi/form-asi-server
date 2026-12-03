@@ -8,6 +8,7 @@ import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.ActionR
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.OwnResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Recruitment;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyPurpose;
@@ -15,6 +16,7 @@ import com.formasiserver.domain.survey.entity.SurveyResponse;
 import com.formasiserver.domain.survey.entity.SurveyResponseStatus;
 import com.formasiserver.domain.survey.entity.SurveyStatus;
 import com.formasiserver.domain.survey.entity.SurveyTargetCondition;
+import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.repository.SurveyPurposeRepository;
 import com.formasiserver.domain.survey.repository.SurveyRepository;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository;
@@ -49,6 +51,7 @@ public class SurveyService {
     private final UserRepository userRepository;
     private final UserService userService;
     private final HelpTimeService helpTimeService;
+    private final SurveyScreenshotStorage screenshotStorage;
 
     @Transactional
     public SurveyCreateResponse register(UUID userId, SurveyCreateRequest request) {
@@ -147,6 +150,26 @@ public class SurveyService {
         return new SurveyStartResponse(response.getId(), survey.getExternalUrl());
     }
 
+    @Transactional(readOnly = true)
+    public SurveyScreenshotUploadResponse createScreenshotUpload(UUID userId, long surveyId, long responseId,
+            String contentType) {
+        requireActiveUser(userId);
+        SurveyResponse response = responseRepository.findByIdAndSurvey_IdAndUser_UserId(responseId, surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        if (responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
+                surveyId, userId, SurveyResponseStatus.CONFIRMED).isPresent()) {
+            throw new ApiException(ErrorCode.ALREADY_RESPONDED);
+        }
+
+        Survey survey = response.getSurvey();
+        Instant now = Instant.now();
+        var seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
+        if (!canCertify(survey, seats.status(), response, response.statusAt(now))) {
+            throw new ApiException(ErrorCode.RESPONSE_NOT_CERTIFIABLE);
+        }
+        return screenshotStorage.presignUpload(surveyId, responseId, contentType);
+    }
+
     private User requireActiveUser(UUID userId) {
         User user = userRepository.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED));
         return switch (user.getStatus()) {
@@ -190,16 +213,18 @@ public class SurveyService {
         if (startAction.reason() == ActionReason.OWN_SURVEY || startAction.reason() == ActionReason.ALREADY_RESPONDED) {
             return startAction;
         }
-        if (response != null && ownResponse != null) {
-            if (status == SurveyStatus.OPEN && (ownResponse.status() == SurveyResponseStatus.IN_PROGRESS
-                    || ownResponse.status() == SurveyResponseStatus.EXPIRED)) {
-                return Action.available();
-            }
-            if (status == SurveyStatus.CLOSED && ownResponse.status() == SurveyResponseStatus.IN_PROGRESS
-                    && survey.getClosedAt() != null && !response.getStartedAt().isAfter(survey.getClosedAt())) {
-                return Action.available();
-            }
+        if (response != null && ownResponse != null && canCertify(survey, status, response, ownResponse.status())) {
+            return Action.available();
         }
         return startAction.enabled() ? new Action(true, ActionReason.START_REQUIRED) : startAction;
+    }
+
+    private static boolean canCertify(Survey survey, SurveyStatus surveyStatus, SurveyResponse response,
+            SurveyResponseStatus slotStatus) {
+        if (surveyStatus == SurveyStatus.OPEN) {
+            return slotStatus == SurveyResponseStatus.IN_PROGRESS || slotStatus == SurveyResponseStatus.EXPIRED;
+        }
+        return surveyStatus == SurveyStatus.CLOSED && slotStatus == SurveyResponseStatus.IN_PROGRESS
+                && survey.getClosedAt() != null && !response.getStartedAt().isAfter(survey.getClosedAt());
     }
 }

@@ -1,16 +1,22 @@
 package com.formasiserver.domain.survey.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.formasiserver.domain.auth.jwt.JwtProvider;
 import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
+import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.jayway.jsonpath.JsonPath;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -21,6 +27,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -32,6 +39,7 @@ import org.springframework.test.web.servlet.ResultActions;
 class SurveyStartTest {
 
     private static final String START = "/api/v1/surveys/{surveyId}/responses/start";
+    private static final String UPLOAD = "/api/v1/surveys/{surveyId}/responses/{responseId}/uploads";
 
     @Autowired
     private MockMvc mvc;
@@ -41,6 +49,8 @@ class SurveyStartTest {
     private JdbcTemplate jdbcTemplate;
     @MockitoBean
     private AuthTokenRedisRepository tokenRepository;
+    @MockitoBean
+    private SurveyScreenshotStorage screenshotStorage;
 
     private final List<UUID> users = new ArrayList<>();
     private final List<Long> surveys = new ArrayList<>();
@@ -142,6 +152,56 @@ class SurveyStartTest {
         assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactly(200, 200);
         assertThat(responseId(results.getFirst())).isEqualTo(responseId(results.getLast()));
         assertThat(slotCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void issuesScreenshotUploadForAnOwnedSlotEvenAfterItsExpiryWhileTheSurveyIsOpen() throws Exception {
+        long surveyId = survey(member("ACTIVE"), 1, 5);
+        UUID participant = member("ACTIVE");
+        long responseId = responseId(start(surveyId, participant).andExpect(status().isOk()).andReturn());
+        jdbcTemplate.update("UPDATE survey_response SET started_at = now() - interval '15 minutes', expires_at = now() "
+                + "WHERE id = ?", responseId);
+        when(screenshotStorage.presignUpload(surveyId, responseId, "image/png")).thenReturn(
+                new SurveyScreenshotUploadResponse("https://example.com/upload", "screenshot-key",
+                        Map.of("if-none-match", "*"), Instant.now().plusSeconds(300)));
+
+        upload(surveyId, responseId, participant, "image/png", 10 * 1024 * 1024)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.uploadUrl").value("https://example.com/upload"))
+                .andExpect(jsonPath("$.data.objectKey").value("screenshot-key"))
+                .andExpect(jsonPath("$.data.headers['if-none-match']").value("*"));
+        assertThat(slotCount(surveyId)).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsUnauthorizedInvalidOrIneligibleScreenshotUploadRequestsBeforeSigning() throws Exception {
+        UUID author = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(author, 1, 5);
+        long otherSurveyId = survey(author, 1, 5);
+        long responseId = responseId(start(surveyId, participant).andExpect(status().isOk()).andReturn());
+
+        mvc.perform(post(UPLOAD, surveyId, responseId)).andExpect(status().isUnauthorized());
+        upload(surveyId, responseId, author, "image/png", 500).andExpect(status().isNotFound());
+        upload(otherSurveyId, responseId, participant, "image/png", 500).andExpect(status().isNotFound());
+        upload(surveyId, responseId, participant, "image/gif", 500).andExpect(status().isBadRequest());
+        upload(surveyId, responseId, participant, "image/png", 10 * 1024 * 1024 + 1)
+                .andExpect(status().isBadRequest());
+
+        jdbcTemplate.update("UPDATE survey_response SET status = 'CONFIRMED' WHERE id = ?", responseId);
+        upload(surveyId, responseId, participant, "image/png", 500).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("ALREADY_RESPONDED"));
+        verifyNoInteractions(screenshotStorage);
+    }
+
+    private ResultActions upload(long surveyId, long responseId, UUID userId, String contentType, long sizeBytes)
+            throws Exception {
+        return mvc.perform(post(UPLOAD, surveyId, responseId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"contentType":"%s", "sizeBytes":%d}
+                        """.formatted(contentType, sizeBytes)));
     }
 
     private List<MvcResult> startTogether(long surveyId, UUID first, UUID second) throws Exception {

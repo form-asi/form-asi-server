@@ -4,8 +4,10 @@ import static com.formasiserver.global.config.SwaggerConfig.BEARER_AUTH;
 
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.global.response.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -41,6 +43,22 @@ public interface SurveyApi {
     @ApiResponse(responseCode = "404", description = "설문을 찾을 수 없습니다.")
     @ApiResponse(responseCode = "409", description = "ALREADY_RESPONDED, SURVEY_CLOSED 또는 NO_SLOT_AVAILABLE")
     BaseResponse<SurveyStartResponse> start(@Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
+
+    @Operation(summary = "설문 인증 이미지 업로드 URL 발급", description = """
+            인증할 수 있는 내 응답 슬롯에 5분 동안 유효한 S3 업로드 URL을 발급합니다.
+            JPG 또는 PNG 한 장을 최대 10MB(10,485,760바이트)까지 업로드할 수 있습니다.
+            응답의 `headers`를 그대로 넣고 파일을 요청 본문으로 보내 `uploadUrl`에 PUT 하세요.
+            업로드 성공 후 응답 인증 제출에 `objectKey`를 사용하세요.
+            """)
+    @ApiResponse(responseCode = "200", description = "업로드 URL 발급 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "지원하지 않는 이미지 형식 또는 파일 크기입니다.")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "설문에 속한 본인 응답 슬롯을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "ALREADY_RESPONDED 또는 RESPONSE_NOT_CERTIFIABLE")
+    @ApiResponse(responseCode = "503", description = "SCREENSHOT_STORAGE_UNAVAILABLE")
+    BaseResponse<SurveyScreenshotUploadResponse> createScreenshotUpload(@Parameter(hidden = true) AuthenticatedUser principal,
+            long surveyId, long responseId, SurveyScreenshotUploadRequest request);
 
     @Operation(summary = "설문 공개 등록", description = """
             활성 회원이 설문을 바로 공개합니다. 필요한 도움 시간은 소요 시간과 목표 인원의 곱이며,
