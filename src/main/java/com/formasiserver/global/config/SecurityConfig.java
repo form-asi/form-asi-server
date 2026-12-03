@@ -128,10 +128,11 @@ public class SecurityConfig {
                         .requestMatchers(cookieRequests).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/users/me", "/api/v1/users/profile-options",
                                 "/api/v1/users/nickname-availability", "/api/v1/users/me/profile",
-                                "/api/v1/users/me/help-time", "/api/v1/surveys/{surveyId}").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/users/me/onboarding", "/api/v1/surveys").authenticated()
+                                "/api/v1/users/me/help-time").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/users/me/onboarding").authenticated()
                         .requestMatchers(HttpMethod.PUT, "/api/v1/users/me/profile").authenticated()
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/users/me/notification-settings").authenticated()
+                        .requestMatchers("/api/v1/surveys/**").authenticated()
                         .anyRequest().denyAll())
                 .build();
     }

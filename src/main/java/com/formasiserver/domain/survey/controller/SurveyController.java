@@ -4,8 +4,8 @@ import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
-import com.formasiserver.domain.survey.service.SurveyDetailService;
-import com.formasiserver.domain.survey.service.SurveyRegistrationService;
+import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
+import com.formasiserver.domain.survey.service.SurveyService;
 import com.formasiserver.global.response.BaseResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -24,14 +24,20 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/surveys")
 public class SurveyController implements SurveyApi {
 
-    private final SurveyRegistrationService surveyRegistrationService;
-    private final SurveyDetailService surveyDetailService;
+    private final SurveyService surveyService;
 
     @Override
     @GetMapping("/{surveyId}")
     public BaseResponse<SurveyDetailResponse> detail(@AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable("surveyId") long surveyId) {
-        return BaseResponse.success(surveyDetailService.getDetail(principal.userId(), surveyId));
+        return BaseResponse.success(surveyService.getDetail(principal.userId(), surveyId));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/responses/start")
+    public BaseResponse<SurveyStartResponse> start(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId) {
+        return BaseResponse.success(surveyService.start(principal.userId(), surveyId));
     }
 
     @Override
@@ -39,6 +45,6 @@ public class SurveyController implements SurveyApi {
     @ResponseStatus(HttpStatus.CREATED)
     public BaseResponse<SurveyCreateResponse> register(@AuthenticationPrincipal AuthenticatedUser principal,
             @Valid @RequestBody SurveyCreateRequest request) {
-        return BaseResponse.success(surveyRegistrationService.register(principal.userId(), request));
+        return BaseResponse.success(surveyService.register(principal.userId(), request));
     }
 }

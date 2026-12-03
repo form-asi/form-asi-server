@@ -14,6 +14,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -45,6 +46,16 @@ public class SurveyResponse extends BaseTimeEntity {
 
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
+
+    public static SurveyResponse start(Survey survey, User user, Instant now) {
+        SurveyResponse response = new SurveyResponse();
+        response.survey = survey;
+        response.user = user;
+        response.status = SurveyResponseStatus.IN_PROGRESS;
+        response.startedAt = now;
+        response.expiresAt = now.plus(Math.max(survey.getDurationMinutes() * 2L, 5), ChronoUnit.MINUTES);
+        return response;
+    }
 
     public SurveyResponseStatus statusAt(Instant now) {
         return status == SurveyResponseStatus.IN_PROGRESS && !expiresAt.isAfter(now)
