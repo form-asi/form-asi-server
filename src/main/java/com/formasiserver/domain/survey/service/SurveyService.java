@@ -2,6 +2,7 @@ package com.formasiserver.domain.survey.service;
 
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
+import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Action;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.ActionReason;
@@ -10,6 +11,8 @@ import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Recruit
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
+import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
+import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse.RejectionReason;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyPurpose;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
@@ -30,6 +33,8 @@ import com.formasiserver.domain.user.service.UserService;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +48,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class SurveyService {
+
+    private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
+    private static final int DAILY_HELP_TIME_LIMIT = 200;
 
     private final SurveyRepository surveyRepository;
     private final SurveyPurposeRepository surveyPurposeRepository;
@@ -91,7 +99,8 @@ public class SurveyService {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
         Map<String, List<String>> conditions = SurveyTargetMatcher.restrictedConditions(
                 targetConditionRepository.findAllBySurvey_Id(surveyId));
-        boolean matched = SurveyTargetMatcher.matches(survey, conditions, profile);
+        Map<String, List<String>> profileMismatches = SurveyTargetMatcher.findMismatches(survey, conditions, profile);
+        boolean matched = profileMismatches.isEmpty();
 
         Instant now = Instant.now();
         SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
@@ -105,8 +114,8 @@ public class SurveyService {
 
         return new SurveyDetailResponse(surveyId, survey.getTitle(), survey.getCreatedAt(), survey.getDurationMinutes(),
                 survey.getPayMinutes(), survey.getMinAge(), survey.getMaxAge(), conditions, survey.getTargetDescription(),
-                survey.getRewardDescription(), survey.getIntroduction(), seats.status(), recruitment, matched, ownResponse,
-                startAction, certificationAction);
+                survey.getRewardDescription(), survey.getIntroduction(), seats.status(), recruitment, matched,
+                profileMismatches, ownResponse, startAction, certificationAction);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -132,7 +141,7 @@ public class SurveyService {
         if (seats.status() != SurveyStatus.OPEN) {
             throw new ApiException(ErrorCode.SURVEY_CLOSED);
         }
-        if (!SurveyTargetMatcher.matches(survey, conditions, profile)) {
+        if (!SurveyTargetMatcher.findMismatches(survey, conditions, profile).isEmpty()) {
             throw new ApiException(ErrorCode.PROFILE_MISMATCH);
         }
 
@@ -144,6 +153,12 @@ public class SurveyService {
         }
         if (seats.remaining() == 0) {
             throw new ApiException(ErrorCode.NO_SLOT_AVAILABLE);
+        }
+        LocalDate today = now.atZone(KOREA_ZONE).toLocalDate();
+        long minutes = responseRepository.sumEarnedAndInProgressMinutes(userId, today.atStartOfDay(KOREA_ZONE).toInstant(),
+                today.plusDays(1).atStartOfDay(KOREA_ZONE).toInstant(), now);
+        if (minutes >= DAILY_HELP_TIME_LIMIT) {
+            throw new ApiException(ErrorCode.DAILY_HELP_TIME_LIMIT_REACHED);
         }
 
         SurveyResponse response = responseRepository.save(SurveyResponse.start(survey, user, now));
@@ -161,17 +176,66 @@ public class SurveyService {
             throw new ApiException(ErrorCode.ALREADY_RESPONDED);
         }
 
-        Survey survey = response.getSurvey();
-        Instant now = Instant.now();
-        var seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
-        if (!canCertify(survey, seats.status(), response, response.statusAt(now))) {
+        if (response.getStatus() == SurveyResponseStatus.REJECTED) {
             throw new ApiException(ErrorCode.RESPONSE_NOT_CERTIFIABLE);
         }
         return screenshotStorage.presignUpload(surveyId, responseId, contentType);
     }
 
+    @Transactional
+    public SurveySubmitResponse submit(UUID userId, long surveyId, long responseId, SurveySubmitRequest request) {
+        validateActiveUser(userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED)));
+        Survey survey = surveyRepository.findForUpdateById(surveyId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        SurveyResponse response = responseRepository.findByIdAndSurvey_IdAndUser_UserId(responseId, surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        if (response.getSubmittedAt() != null) {
+            return submissionResult(response, helpTimeService.getBalanceMinutes(userId));
+        }
+        if (responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
+                surveyId, userId, SurveyResponseStatus.CONFIRMED).isPresent()) {
+            throw new ApiException(ErrorCode.ALREADY_RESPONDED);
+        }
+
+        screenshotStorage.validateUploadedObject(surveyId, responseId, request.objectKey());
+        Instant now = Instant.now();
+        SurveyRecruitment seats = SurveyRecruitment.from(survey,
+                responseRepository.countRecruitmentByStatus(surveyId, now));
+        SurveyResponseStatus slotStatus = response.statusAt(now);
+        boolean accepted = seats.confirmed() < survey.getTargetCount()
+                && canCertify(survey, seats.status(), response, slotStatus)
+                && (slotStatus != SurveyResponseStatus.EXPIRED || seats.remaining() > 0);
+        if (!accepted) {
+            response.finish(now, request.objectKey(), request.perceivedDuration(), false);
+            return submissionResult(response, helpTimeService.getBalanceMinutes(userId));
+        }
+
+        if (slotStatus == SurveyResponseStatus.EXPIRED) {
+            responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusAndExpiresAtAfterOrderByIdDesc(
+                    surveyId, userId, SurveyResponseStatus.IN_PROGRESS, now).ifPresent(SurveyResponse::release);
+        }
+        response.finish(now, request.objectKey(), request.perceivedDuration(), true);
+        long balance = helpTimeService.payForSurveyResponse(response);
+        if (seats.status() == SurveyStatus.OPEN && seats.confirmed() + 1 == survey.getTargetCount()) {
+            survey.reachGoal(now);
+        }
+        return submissionResult(response, balance);
+    }
+
+    private static SurveySubmitResponse submissionResult(SurveyResponse response, long balance) {
+        RejectionReason rejectionReason = response.getStatus() == SurveyResponseStatus.REJECTED
+                ? RejectionReason.SLOT_UNAVAILABLE : null;
+        return new SurveySubmitResponse(response.getId(), response.getStatus(), response.getSubmittedAt(),
+                response.getPaidMinutes(), balance, rejectionReason);
+    }
+
     private User requireActiveUser(UUID userId) {
-        User user = userRepository.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED));
+        return validateActiveUser(userRepository.findById(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED)));
+    }
+
+    private static User validateActiveUser(User user) {
         return switch (user.getStatus()) {
             case PENDING -> throw new ApiException(ErrorCode.PROFILE_REQUIRED);
             case SUSPENDED -> throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED);

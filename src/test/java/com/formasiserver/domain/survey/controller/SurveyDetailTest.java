@@ -1,5 +1,6 @@
 package com.formasiserver.domain.survey.controller;
 
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -8,6 +9,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.formasiserver.domain.auth.jwt.JwtProvider;
 import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
 import jakarta.persistence.EntityManager;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,6 +49,7 @@ class SurveyDetailTest {
                         containsString("START_REQUIRED")))
                 .andExpect(jsonPath(schemas + ".SurveyDetailResponse.properties.status.description",
                         containsString("GOAL_REACHED")))
+                .andExpect(jsonPath(schemas + ".SurveyDetailResponse.properties.profileMismatches.type").value("object"))
                 .andExpect(jsonPath(schemas + ".OwnResponse.properties.status.description",
                         containsString("EXPIRED")))
                 .andExpect(jsonPath(schemas + ".Action.properties.reason.description",
@@ -75,17 +79,26 @@ class SurveyDetailTest {
                 .andExpect(jsonPath("$.data.targetConditions.GENDER").doesNotExist())
                 .andExpect(jsonPath("$.data.recruitment.remainingCount").value(3))
                 .andExpect(jsonPath("$.data.profileMatched").value(true))
+                .andExpect(jsonPath("$.data.profileMismatches").isMap())
+                .andExpect(jsonPath("$.data.profileMismatches").isEmpty())
                 .andExpect(jsonPath("$.data.startAction.enabled").value(true))
                 .andExpect(jsonPath("$.data.certificationAction.enabled").value(true))
                 .andExpect(jsonPath("$.data.certificationAction.reason").value("START_REQUIRED"));
 
         jdbcTemplate.update("UPDATE user_profile SET region = 'BUSAN' WHERE user_id = ?", viewer);
         detail(surveyId, viewer).andExpect(jsonPath("$.data.profileMatched").value(false))
+                .andExpect(jsonPath("$.data.profileMismatches.REGION[0]").value("BUSAN"))
+                .andExpect(jsonPath("$.data.profileMismatches.FIELD").doesNotExist())
                 .andExpect(jsonPath("$.data.startAction.reason").value("PROFILE_MISMATCH"));
 
-        jdbcTemplate.update("UPDATE user_profile SET region = 'SEOUL' WHERE user_id = ?", viewer);
+        jdbcTemplate.update("DELETE FROM survey_target_condition WHERE survey_id = ? AND item = 'FIELD' AND value = 'DESIGN'",
+                surveyId);
         jdbcTemplate.update("UPDATE survey SET min_age = 100 WHERE id = ?", surveyId);
-        detail(surveyId, viewer).andExpect(jsonPath("$.data.profileMatched").value(false));
+        String age = Integer.toString(LocalDate.now(ZoneId.of("Asia/Seoul")).getYear() - 2000);
+        detail(surveyId, viewer).andExpect(jsonPath("$.data.profileMatched").value(false))
+                .andExpect(jsonPath("$.data.profileMismatches.AGE[0]").value(age))
+                .andExpect(jsonPath("$.data.profileMismatches.REGION[0]").value("BUSAN"))
+                .andExpect(jsonPath("$.data.profileMismatches.FIELD", containsInAnyOrder("DESIGN", "SOFTWARE_DEVELOPMENT")));
     }
 
     @Test

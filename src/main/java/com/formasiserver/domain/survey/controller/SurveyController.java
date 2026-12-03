@@ -3,10 +3,12 @@ package com.formasiserver.domain.survey.controller;
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
+import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
+import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
 import com.formasiserver.domain.survey.service.SurveyService;
 import com.formasiserver.global.response.BaseResponse;
 import jakarta.validation.Valid;
@@ -49,6 +51,14 @@ public class SurveyController implements SurveyApi {
             @PathVariable("responseId") long responseId, @Valid @RequestBody SurveyScreenshotUploadRequest request) {
         return BaseResponse.success(surveyService.createScreenshotUpload(
                 principal.userId(), surveyId, responseId, request.contentType()));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/responses/{responseId}/submit")
+    public BaseResponse<SurveySubmitResponse> submit(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId, @PathVariable("responseId") long responseId,
+            @Valid @RequestBody SurveySubmitRequest request) {
+        return BaseResponse.success(surveyService.submit(principal.userId(), surveyId, responseId, request));
     }
 
     @Override

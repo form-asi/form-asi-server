@@ -13,4 +13,7 @@ public interface TimeAccountRepository extends JpaRepository<TimeAccount, Long> 
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<TimeAccount> findForUpdateByUser_UserId(UUID userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<TimeAccount> findForUpdateBySurvey_Id(long surveyId);
 }

@@ -29,42 +29,44 @@ public final class SurveyTargetMatcher {
         return Collections.unmodifiableMap(restricted);
     }
 
-    public static boolean matches(Survey survey, Map<String, List<String>> conditions, UserProfileResponse profile) {
+    public static Map<String, List<String>> findMismatches(Survey survey, Map<String, List<String>> conditions,
+            UserProfileResponse profile) {
+        Map<String, List<String>> mismatches = new LinkedHashMap<>();
         Integer age = profile.age();
         if (age != null && ((survey.getMinAge() != null && age < survey.getMinAge())
                 || (survey.getMaxAge() != null && age > survey.getMaxAge()))) {
-            return false;
+            mismatches.put("AGE", List.of(age.toString()));
         }
         for (SurveyTargetItem item : SurveyTargetItem.values()) {
             List<String> selected = conditions.get(item.name());
-            if (selected != null && !matchesItem(item, profile, selected)) {
-                return false;
+            if (selected == null) {
+                continue;
+            }
+            List<String> actual = profileValues(item, profile);
+            if (!actual.isEmpty() && Collections.disjoint(actual, selected)) {
+                mismatches.put(item.name(), actual);
             }
         }
-        return true;
+        return Collections.unmodifiableMap(mismatches);
     }
 
-    private static boolean matchesItem(SurveyTargetItem item, UserProfileResponse profile, List<String> selected) {
+    private static List<String> profileValues(SurveyTargetItem item, UserProfileResponse profile) {
         return switch (item) {
-            case GENDER -> matchesValue(profile.gender(), selected);
-            case OCCUPATION -> matchesValue(profile.occupation(), selected);
-            case FIELD -> matchesAny(profile.fields(), selected);
-            case REGION -> matchesValue(profile.region(), selected);
-            case HOUSEHOLD_COMPOSITION -> matchesValue(profile.householdComposition(), selected);
-            case HOUSEHOLD_SIZE -> matchesValue(profile.householdSize(), selected);
-            case MARITAL_STATUS -> matchesValue(profile.maritalStatus(), selected);
-            case CHILDREN_COUNT -> matchesValue(profile.childrenCount(), selected);
-            case PET_EXPERIENCE -> matchesValue(profile.petExperience(), selected);
-            case PET_TYPE -> matchesAny(profile.pets(), selected);
-            case DRIVER_LICENSE -> matchesValue(profile.driverLicense(), selected);
+            case GENDER -> codes(profile.gender());
+            case OCCUPATION -> codes(profile.occupation());
+            case FIELD -> profile.fields().stream().map(ProfileOption::name).toList();
+            case REGION -> codes(profile.region());
+            case HOUSEHOLD_COMPOSITION -> codes(profile.householdComposition());
+            case HOUSEHOLD_SIZE -> codes(profile.householdSize());
+            case MARITAL_STATUS -> codes(profile.maritalStatus());
+            case CHILDREN_COUNT -> codes(profile.childrenCount());
+            case PET_EXPERIENCE -> codes(profile.petExperience());
+            case PET_TYPE -> profile.pets().stream().map(ProfileOption::name).toList();
+            case DRIVER_LICENSE -> codes(profile.driverLicense());
         };
     }
 
-    private static boolean matchesValue(@Nullable ProfileOption actual, List<String> selected) {
-        return actual == null || selected.contains(actual.name());
-    }
-
-    private static boolean matchesAny(List<? extends ProfileOption> actual, List<String> selected) {
-        return actual.isEmpty() || actual.stream().anyMatch(value -> selected.contains(value.name()));
+    private static List<String> codes(@Nullable ProfileOption value) {
+        return value == null ? List.of() : List.of(value.name());
     }
 }

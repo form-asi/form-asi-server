@@ -13,6 +13,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import lombok.AccessLevel;
@@ -47,6 +48,22 @@ public class SurveyResponse extends BaseTimeEntity {
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
+    @Column(name = "submitted_at")
+    private Instant submittedAt;
+
+    @Column(name = "screenshot_key", length = 120)
+    private String screenshotKey;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "perceived_duration", length = 20)
+    private PerceivedDuration perceivedDuration;
+
+    @Column(name = "paid_minutes")
+    private Integer paidMinutes;
+
+    @Column(name = "actual_duration_seconds")
+    private Long actualDurationSeconds;
+
     public static SurveyResponse start(Survey survey, User user, Instant now) {
         SurveyResponse response = new SurveyResponse();
         response.survey = survey;
@@ -60,5 +77,18 @@ public class SurveyResponse extends BaseTimeEntity {
     public SurveyResponseStatus statusAt(Instant now) {
         return status == SurveyResponseStatus.IN_PROGRESS && !expiresAt.isAfter(now)
                 ? SurveyResponseStatus.EXPIRED : status;
+    }
+
+    public void finish(Instant now, String screenshotKey, PerceivedDuration perceivedDuration, boolean accepted) {
+        this.status = accepted ? SurveyResponseStatus.CONFIRMED : SurveyResponseStatus.REJECTED;
+        this.submittedAt = now;
+        this.screenshotKey = screenshotKey;
+        this.perceivedDuration = perceivedDuration;
+        this.paidMinutes = accepted ? survey.getPayMinutes() : 0;
+        this.actualDurationSeconds = Math.max(0, Duration.between(startedAt, now).toSeconds());
+    }
+
+    public void release() {
+        this.status = SurveyResponseStatus.EXPIRED;
     }
 }

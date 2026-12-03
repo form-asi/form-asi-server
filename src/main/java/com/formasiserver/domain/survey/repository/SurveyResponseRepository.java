@@ -22,6 +22,18 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
             """)
     List<StatusCount> countRecruitmentByStatus(@Param("surveyId") long surveyId, @Param("now") Instant now);
 
+    @Query("""
+            select coalesce(sum(case when response.status = CONFIRMED then response.paidMinutes
+                else response.survey.durationMinutes end), 0)
+            from SurveyResponse response
+            where response.user.userId = :userId
+                and ((response.status = CONFIRMED and response.submittedAt >= :dayStart
+                    and response.submittedAt < :nextDayStart)
+                    or (response.status = IN_PROGRESS and response.expiresAt > :now))
+            """)
+    long sumEarnedAndInProgressMinutes(@Param("userId") UUID userId, @Param("dayStart") Instant dayStart,
+            @Param("nextDayStart") Instant nextDayStart, @Param("now") Instant now);
+
     Optional<SurveyResponse> findByIdAndSurvey_IdAndUser_UserId(long id, long surveyId, UUID userId);
 
     Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(

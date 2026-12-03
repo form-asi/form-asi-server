@@ -5,10 +5,12 @@ import static com.formasiserver.global.config.SwaggerConfig.BEARER_AUTH;
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
+import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
+import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
 import com.formasiserver.global.response.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -16,15 +18,14 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
-@Tag(name = "Survey", description = "설문을 등록하고 관리합니다.")
+@Tag(name = "Survey", description = "설문 등록, 조회, 참여 및 인증")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface SurveyApi {
 
     @Operation(summary = "설문 상세 조회", description = """
-            설문 정보, 모집 현황, 프로필 매칭과 내 응답 슬롯 상태를 조회합니다.
-            버튼의 활성 여부는 `startAction.enabled`와 `certificationAction.enabled`를 사용합니다.
-            인증 버튼이 활성 상태여도 `reason`이 `START_REQUIRED`이면 화면을 이동하지 않고
-            “설문을 먼저 시작해 주세요”를 표시합니다.
+            설문 정보와 모집 현황, 내 참여 상태를 조회합니다.
+            시작·인증 버튼은 `startAction.enabled`와 `certificationAction.enabled`로 활성 여부를 판단합니다.
+            인증 버튼의 사유가 `START_REQUIRED`이면 “설문을 먼저 시작해 주세요” 안내만 표시합니다.
             """)
     @ApiResponse(responseCode = "200", description = "설문 상세 조회 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
@@ -33,22 +34,24 @@ public interface SurveyApi {
     BaseResponse<SurveyDetailResponse> detail(@Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
 
     @Operation(summary = "설문 시작하기", description = """
-            응답 슬롯을 확보하고 외부 설문 링크를 반환합니다.
-            아직 유효한 내 슬롯이 있으면 만료 시간을 연장하지 않고 같은 슬롯과 링크를 반환합니다.
+            응답 자리를 확보하고 외부 설문 링크를 반환합니다. 유효한 자리가 있으면 기존 슬롯을 그대로 사용합니다.
+            오늘 적립한 시간과 유효한 진행 중 슬롯의 소요 시간 합계가 200분 이상이면 새로 시작할 수 없습니다.
+            하루 기준은 한국 시간 자정입니다.
             """)
-    @ApiResponse(responseCode = "200", description = "슬롯 예약 또는 재사용 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "200", description = "응답 ID와 외부 설문 링크", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
     @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED, ACCOUNT_WITHDRAWN, "
             + "OWN_SURVEY 또는 PROFILE_MISMATCH")
     @ApiResponse(responseCode = "404", description = "설문을 찾을 수 없습니다.")
-    @ApiResponse(responseCode = "409", description = "ALREADY_RESPONDED, SURVEY_CLOSED 또는 NO_SLOT_AVAILABLE")
+    @ApiResponse(responseCode = "409", description = "ALREADY_RESPONDED, SURVEY_CLOSED, NO_SLOT_AVAILABLE 또는 "
+            + "DAILY_HELP_TIME_LIMIT_REACHED")
     BaseResponse<SurveyStartResponse> start(@Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
 
-    @Operation(summary = "설문 인증 이미지 업로드 URL 발급", description = """
-            인증할 수 있는 내 응답 슬롯에 5분 동안 유효한 S3 업로드 URL을 발급합니다.
-            JPG 또는 PNG 한 장을 최대 10MB(10,485,760바이트)까지 업로드할 수 있습니다.
-            응답의 `headers`를 그대로 넣고 파일을 요청 본문으로 보내 `uploadUrl`에 PUT 하세요.
-            업로드 성공 후 응답 인증 제출에 `objectKey`를 사용하세요.
+    @Operation(summary = "인증샷 업로드 URL 발급", description = """
+            내 응답에 올릴 인증샷의 S3 URL을 발급합니다. URL은 5분간 유효합니다.
+            JPG 또는 PNG 한 장을 최대 10MB(10,485,760바이트)까지 올릴 수 있습니다.
+            `uploadUrl`로 PUT 요청을 보낼 때 `headers`를 그대로 넣고 본문에는 파일을 담습니다.
+            업로드가 끝나면 `objectKey`로 인증을 제출합니다.
             """)
     @ApiResponse(responseCode = "200", description = "업로드 URL 발급 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", description = "지원하지 않는 이미지 형식 또는 파일 크기입니다.")
@@ -60,11 +63,26 @@ public interface SurveyApi {
     BaseResponse<SurveyScreenshotUploadResponse> createScreenshotUpload(@Parameter(hidden = true) AuthenticatedUser principal,
             long surveyId, long responseId, SurveyScreenshotUploadRequest request);
 
-    @Operation(summary = "설문 공개 등록", description = """
-            활성 회원이 설문을 바로 공개합니다. 필요한 도움 시간은 소요 시간과 목표 인원의 곱이며,
-            유효한 가입 혜택 시간부터 차감됩니다.
+    @Operation(summary = "응답 인증 제출", description = """
+            인증샷 키와 체감 소요 시간을 제출합니다. 응답이 확정되면 도움 시간이 바로 적립됩니다.
+            모집 중에 슬롯이 만료됐다면 빈자리가 있어야 인정됩니다.
+            조기 마감 후에는 마감 전에 확보했고 제출 시점에도 유효한 슬롯만 인정됩니다.
+            같은 응답을 다시 제출하면 기존 인증 결과와 현재 잔액을 반환합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "인증 확정(CONFIRMED) 또는 불인정(REJECTED)", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "입력값 또는 업로드한 인증 이미지가 올바르지 않습니다.")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "설문에 속한 본인 응답 슬롯을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "다른 슬롯에서 이미 인증 확정(ALREADY_RESPONDED)")
+    @ApiResponse(responseCode = "503", description = "SCREENSHOT_STORAGE_UNAVAILABLE")
+    BaseResponse<SurveySubmitResponse> submit(@Parameter(hidden = true) AuthenticatedUser principal,
+            long surveyId, long responseId, SurveySubmitRequest request);
 
-            목적과 방식은 각각 하나씩 선택하고 `OTHER`를 선택한 항목의 직접 입력을 채워주세요.
+    @Operation(summary = "설문 공개 등록", description = """
+            등록하면 설문이 바로 공개됩니다. 소요 시간과 목표 인원을 곱한 만큼 도움 시간을 차감하며,
+            가입 혜택 시간부터 사용합니다.
+            목적이나 방식에서 `OTHER`를 선택하면 해당 내용을 직접 입력해야 합니다.
             """)
     @ApiResponse(responseCode = "201", description = "설문 등록 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", description = "설문 입력값이 올바르지 않습니다.")

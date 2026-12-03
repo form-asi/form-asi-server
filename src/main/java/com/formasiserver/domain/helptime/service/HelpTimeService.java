@@ -10,7 +10,9 @@ import com.formasiserver.domain.helptime.repository.TimeAccountRepository;
 import com.formasiserver.domain.helptime.repository.TimeTransactionRepository;
 import com.formasiserver.domain.helptime.repository.TimeTransferRepository;
 import com.formasiserver.domain.survey.entity.Survey;
+import com.formasiserver.domain.survey.entity.SurveyResponse;
 import com.formasiserver.global.exception.ApiException;
+import com.formasiserver.global.exception.ErrorCode;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -33,6 +35,29 @@ public class HelpTimeService {
                 .map(account -> new HelpTimeHistoryResponse(account.getBalanceMinutes(),
                         timeTransactionRepository.findHistory(account.getId(), filter)))
                 .orElseGet(() -> new HelpTimeHistoryResponse(0, List.of()));
+    }
+
+    @Transactional(readOnly = true)
+    public long getBalanceMinutes(UUID userId) {
+        return timeAccountRepository.findByUser_UserId(userId).map(TimeAccount::getBalanceMinutes).orElse(0L);
+    }
+
+    public long payForSurveyResponse(SurveyResponse response) {
+        long surveyId = response.getSurvey().getId();
+        TimeAccount reserve = timeAccountRepository.findForUpdateBySurvey_Id(surveyId)
+                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+        TimeAccount recipient = timeAccountRepository.findForUpdateByUser_UserId(response.getUser().getUserId())
+                .orElseGet(() -> timeAccountRepository.save(TimeAccount.forUser(response.getUser())));
+
+        int minutes = response.getPaidMinutes();
+        int usedBonus = reserve.spendSurveyReserve(minutes);
+        recipient.earnSurveyMinutes(minutes);
+        TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forSurveyResponse(surveyId, response.getId()));
+        timeTransactionRepository.saveAll(List.of(
+                TimeTransaction.of(reserve, transfer, usedBonus - minutes, -usedBonus),
+                TimeTransaction.of(recipient, transfer, minutes, 0)
+        ));
+        return recipient.getBalanceMinutes();
     }
 
     @Transactional
