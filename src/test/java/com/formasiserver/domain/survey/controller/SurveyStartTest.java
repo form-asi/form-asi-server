@@ -1,12 +1,16 @@
 package com.formasiserver.domain.survey.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -14,6 +18,7 @@ import com.formasiserver.domain.auth.jwt.JwtProvider;
 import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
+import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import com.jayway.jsonpath.JsonPath;
@@ -21,14 +26,17 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -49,6 +57,8 @@ class SurveyStartTest {
     private static final String START = "/api/v1/surveys/{surveyId}/responses/start";
     private static final String UPLOAD = "/api/v1/surveys/{surveyId}/responses/{responseId}/uploads";
     private static final String SUBMIT = "/api/v1/surveys/{surveyId}/responses/{responseId}/submit";
+    private static final String RECEIVED = "/api/v1/surveys/{surveyId}/responses";
+    private static final String SCREENSHOT = RECEIVED + "/{responseId}/screenshot";
     private static final String OBJECT_KEY = "screenshot-key";
 
     @Autowired
@@ -111,6 +121,140 @@ class SurveyStartTest {
         OffsetDateTime nextStartedAt = jdbcTemplate.queryForObject(
                 "SELECT started_at FROM survey_response WHERE id = ?", OffsetDateTime.class, nextId);
         assertThat(expiresAt(nextId)).isEqualTo(nextStartedAt.plusMinutes(12));
+    }
+
+    @Test
+    void showsConfirmedResponsesToTheOwnerAndTracksNewSubmissionsBetweenVisits() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        UUID withdrawn = member("ACTIVE");
+        UUID rejectedParticipant = member("ACTIVE");
+        long surveyId = survey(owner, 4, 5);
+        long pendingSlot = startSlot(surveyId, participant);
+        long oldSlot = startSlot(surveyId, withdrawn);
+        long rejectedSlot = startSlot(surveyId, rejectedParticipant);
+        reserve(surveyId, 20, 0);
+        jdbcTemplate.update("UPDATE users SET status = 'WITHDRAWN', nickname = '이전닉네임' WHERE user_id = ?", withdrawn);
+        jdbcTemplate.update("UPDATE users SET nickname = '참여자' WHERE user_id = ?", participant);
+        jdbcTemplate.update("""
+                UPDATE survey_response
+                SET status = 'CONFIRMED', submitted_at = now() - interval '31 days', screenshot_key = 'old-image'
+                WHERE id = ?
+                """, oldSlot);
+        jdbcTemplate.update("UPDATE survey_response SET status = 'REJECTED', submitted_at = now() WHERE id = ?",
+                rejectedSlot);
+        Instant signedExpiry = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.SECONDS);
+        when(screenshotStorage.presignView(eq(OBJECT_KEY), any()))
+                .thenReturn(new SignedRead("https://example.com/preview", signedExpiry));
+
+        mvc.perform(get(RECEIVED, surveyId)).andExpect(status().isUnauthorized());
+        received(surveyId, participant).andExpect(status().isNotFound());
+        received(surveyId, owner).andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.data.recruitment.confirmedCount").value(1))
+                .andExpect(jsonPath("$.data.recruitment.inProgressCount").value(1))
+                .andExpect(jsonPath("$.data.responses.length()").value(1))
+                .andExpect(jsonPath("$.data.responses[0].responseId").value(oldSlot))
+                .andExpect(jsonPath("$.data.responses[0].nickname").value("탈퇴한 사용자"))
+                .andExpect(jsonPath("$.data.responses[0].newResponse").value(true))
+                .andExpect(jsonPath("$.data.responses[0].screenshotUrl").value(Matchers.nullValue()));
+        verifyNoInteractions(screenshotStorage);
+
+        submit(surveyId, pendingSlot, participant).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+        received(surveyId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recruitment.confirmedCount").value(2))
+                .andExpect(jsonPath("$.data.responses.length()").value(2))
+                .andExpect(jsonPath("$.data.responses[0].responseId").value(pendingSlot))
+                .andExpect(jsonPath("$.data.responses[0].nickname").value("참여자"))
+                .andExpect(jsonPath("$.data.responses[0].perceivedDuration").value("ABOUT_THE_SAME"))
+                .andExpect(jsonPath("$.data.responses[0].newResponse").value(true))
+                .andExpect(jsonPath("$.data.responses[0].screenshotUrl").value("https://example.com/preview"))
+                .andExpect(jsonPath("$.data.responses[0].screenshotUrlExpiresAt").isString())
+                .andExpect(jsonPath("$.data.responses[0].screenshotKey").doesNotExist())
+                .andExpect(jsonPath("$.data.responses[1].newResponse").value(false));
+        received(surveyId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.responses[0].newResponse").value(false));
+        screenshot(surveyId, oldSlot, owner).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aSlowerListRequestDoesNotBlockSubmissionOrMoveTheViewedResponseBack() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID firstParticipant = member("ACTIVE");
+        UUID secondParticipant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        long pendingSlot = startSlot(surveyId, secondParticipant);
+        long firstSlot = startSlot(surveyId, firstParticipant);
+        reserve(surveyId, 10, 0);
+        String firstImageKey = "first-screenshot";
+        jdbcTemplate.update("""
+                UPDATE survey_response
+                SET status = 'CONFIRMED', submitted_at = now() - interval '1 minute', screenshot_key = ?
+                WHERE id = ?
+                """, firstImageKey, firstSlot);
+
+        var preparingFirstList = new CountDownLatch(1);
+        var finishFirstList = new CountDownLatch(1);
+        var preview = new SignedRead("https://example.com/preview", Instant.now().plusSeconds(300));
+        when(screenshotStorage.presignView(eq(firstImageKey), any())).thenAnswer(invocation -> {
+            preparingFirstList.countDown();
+            assertThat(finishFirstList.await(10, TimeUnit.SECONDS)).isTrue();
+            return preview;
+        }).thenReturn(preview);
+        when(screenshotStorage.presignView(eq(OBJECT_KEY), any())).thenReturn(preview);
+
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var firstList = executor.submit(() -> received(surveyId, owner)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.responses.length()").value(1))
+                    .andExpect(jsonPath("$.data.responses[0].responseId").value(firstSlot))
+                    .andReturn());
+            try {
+                assertThat(preparingFirstList.await(5, TimeUnit.SECONDS)).isTrue();
+                submit(surveyId, pendingSlot, secondParticipant).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+                received(surveyId, owner).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.responses[0].responseId").value(pendingSlot))
+                        .andExpect(jsonPath("$.data.responses[0].newResponse").value(true));
+            } finally {
+                finishFirstList.countDown();
+            }
+            firstList.get(5, TimeUnit.SECONDS);
+        }
+
+        received(surveyId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.responses[0].responseId").value(pendingSlot))
+                .andExpect(jsonPath("$.data.responses[0].newResponse").value(false));
+    }
+
+    @Test
+    void onlyIssuesScreenshotUrlsForAConfirmedResponseInAnOwnedSurvey() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        long otherSurvey = survey(owner, 1, 5);
+        long responseId = startSlot(surveyId, participant);
+        screenshot(surveyId, responseId, owner).andExpect(status().isNotFound());
+        verifyNoInteractions(screenshotStorage);
+
+        jdbcTemplate.update("""
+                UPDATE survey_response SET status = 'CONFIRMED', submitted_at = now(), screenshot_key = ? WHERE id = ?
+                """, OBJECT_KEY, responseId);
+        screenshot(surveyId, responseId, participant).andExpect(status().isNotFound());
+        screenshot(otherSurvey, responseId, owner).andExpect(status().isNotFound());
+        verifyNoInteractions(screenshotStorage);
+
+        Instant expiresAt = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.SECONDS);
+        when(screenshotStorage.presignView(eq(OBJECT_KEY), any()))
+                .thenReturn(new SignedRead("https://example.com/view", expiresAt));
+        when(screenshotStorage.presignDownload(eq(OBJECT_KEY), any(), eq(responseId)))
+                .thenReturn(new SignedRead("https://example.com/save", expiresAt.plusSeconds(1)));
+        screenshot(surveyId, responseId, owner).andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.data.viewUrl").value("https://example.com/view"))
+                .andExpect(jsonPath("$.data.downloadUrl").value("https://example.com/save"))
+                .andExpect(jsonPath("$.data.expiresAt").value(expiresAt.toString()));
     }
 
     @Test
@@ -477,6 +621,16 @@ class SurveyStartTest {
     private ResultActions start(long surveyId, UUID userId) throws Exception {
         String access = jwtProvider.issueAccessToken(userId).value();
         return mvc.perform(post(START, surveyId).header(HttpHeaders.AUTHORIZATION, "Bearer " + access));
+    }
+
+    private ResultActions received(long surveyId, UUID owner) throws Exception {
+        return mvc.perform(get(RECEIVED, surveyId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(owner).value()));
+    }
+
+    private ResultActions screenshot(long surveyId, long responseId, UUID owner) throws Exception {
+        return mvc.perform(get(SCREENSHOT, surveyId, responseId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(owner).value()));
     }
 
     private static long responseId(MvcResult result) throws Exception {

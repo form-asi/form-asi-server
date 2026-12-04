@@ -9,6 +9,8 @@ import static org.mockito.Mockito.when;
 
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
+import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -49,6 +51,26 @@ class SurveyScreenshotStorageTest {
                     .containsEntry("if-none-match", "*").doesNotContainKey("host");
             assertThat(upload.expiresAt()).isBetween(before.plusSeconds(299), Instant.now().plusSeconds(301));
             assertThat(signingStorage.presignUpload(1, 2, "image/png").objectKey()).isNotEqualTo(upload.objectKey());
+        }
+        verifyNoInteractions(s3);
+    }
+
+    @Test
+    void signsInlineAndAttachmentReadsWithTheRequestedExpiry() {
+        var credentials = AwsBasicCredentials.create(UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        try (var presigner = S3Presigner.builder().region(Region.AP_NORTHEAST_2)
+                .credentialsProvider(StaticCredentialsProvider.create(credentials)).build()) {
+            var signingStorage = new SurveyScreenshotStorage(presigner, s3, properties);
+            var view = signingStorage.presignView(key, Duration.ofSeconds(90));
+            var download = signingStorage.presignDownload(key, Duration.ofSeconds(90), 2);
+            URI viewUri = URI.create(view.url());
+            URI downloadUri = URI.create(download.url());
+            assertThat(viewUri.getPath()).endsWith("/" + key);
+            assertThat(downloadUri.getPath()).isEqualTo(viewUri.getPath());
+            assertThat(viewUri.getQuery()).contains("response-content-disposition=inline",
+                    "response-cache-control=no-store", "X-Amz-Expires=90");
+            assertThat(downloadUri.getQuery()).contains("response-content-disposition=attachment; filename=\"survey-response-2\"",
+                    "response-cache-control=no-store", "X-Amz-Expires=90");
         }
         verifyNoInteractions(s3);
     }

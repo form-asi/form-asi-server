@@ -7,8 +7,10 @@ import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
+import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
@@ -20,7 +22,9 @@ import com.formasiserver.global.response.BaseResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -53,6 +57,23 @@ public class SurveyController implements SurveyApi {
             @RequestParam(name = "status", defaultValue = "ALL") MySurveyResponseFilter filter) {
         requireCompletedOnboarding(principal);
         return BaseResponse.success(surveyService.findSurveyResponses(principal.userId(), filter));
+    }
+
+    @Override
+    @GetMapping("/{surveyId}/responses")
+    public ResponseEntity<BaseResponse<ReceivedSurveyResponsesResponse>> receivedResponses(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(surveyService.findReceivedResponses(principal.userId(), surveyId)));
+    }
+
+    @Override
+    @GetMapping("/{surveyId}/responses/{responseId}/screenshot")
+    public ResponseEntity<BaseResponse<SurveyScreenshotAccessResponse>> receivedResponseScreenshot(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId,
+            @PathVariable("responseId") long responseId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(BaseResponse.success(
+                surveyService.getReceivedResponseScreenshot(principal.userId(), surveyId, responseId)));
     }
 
     @Override

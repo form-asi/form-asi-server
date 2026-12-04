@@ -36,6 +36,14 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
     List<SurveyResponse> findHistoryByUserId(@Param("userId") UUID userId);
 
     @Query("""
+            select response from SurveyResponse response
+            join fetch response.user
+            where response.survey.id = :surveyId and response.status = CONFIRMED and response.submittedAt is not null
+            order by response.submittedAt desc, response.id desc
+            """)
+    List<SurveyResponse> findReceivedResponses(@Param("surveyId") long surveyId);
+
+    @Query("""
             select coalesce(sum(case when response.status = CONFIRMED then response.paidMinutes
                 else response.survey.durationMinutes end), 0)
             from SurveyResponse response
@@ -48,6 +56,8 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
             @Param("nextDayStart") Instant nextDayStart, @Param("now") Instant now);
 
     Optional<SurveyResponse> findByIdAndSurvey_IdAndUser_UserId(long id, long surveyId, UUID userId);
+
+    Optional<SurveyResponse> findByIdAndSurvey_IdAndStatus(long id, long surveyId, SurveyResponseStatus status);
 
     Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
             long surveyId, UUID userId, SurveyResponseStatus status);

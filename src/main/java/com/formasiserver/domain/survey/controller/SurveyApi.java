@@ -9,8 +9,10 @@ import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
+import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
@@ -21,6 +23,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
+import org.springframework.http.ResponseEntity;
 
 @Tag(name = "Survey", description = "설문 등록, 조회, 참여 및 인증")
 @SecurityRequirement(name = BEARER_AUTH)
@@ -51,6 +54,35 @@ public interface SurveyApi {
                     - `ACCEPTED` 인정
                     - `NOT_ACCEPTED` 미인정
                     """, example = "ALL") MySurveyResponseFilter filter);
+
+    @Operation(summary = "내 설문이 받은 응답 조회", description = """
+            설문 등록자가 모집 현황과 확정 응답을 제출 최신순으로 조회합니다.
+            이전 목록에서 확인한 최신 응답보다 나중에 제출된 응답은 `newResponse`가 true입니다.
+            첫 조회에서는 모든 응답이 신규입니다. 목록에 포함된 최신 응답의 제출 시각을 확인 기준으로 저장합니다.
+            `screenshotUrl`은 응답 카드의 인증 이미지 미리보기에 쓸 수 있고 최대 5분간 유효합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "모집 현황과 받은 응답", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "503", description = "SCREENSHOT_STORAGE_UNAVAILABLE")
+    ResponseEntity<BaseResponse<ReceivedSurveyResponsesResponse>> receivedResponses(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId);
+
+    @Operation(summary = "받은 응답의 인증 이미지 조회·저장 URL 발급", description = """
+            설문 등록자에게 확정 응답의 인증 이미지를 표시하거나 다운로드할 GET URL을 발급합니다.
+            URL은 최대 5분간 유효합니다. 제출 후 30일이 지나면 새 URL을 발급하지 않습니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "인증 이미지 조회·저장 URL 발급 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    @ApiResponse(responseCode = "404", description = "확정 응답을 찾을 수 없거나 접근할 수 있는 이미지가 없습니다.")
+    @ApiResponse(responseCode = "503", description = "SCREENSHOT_STORAGE_UNAVAILABLE")
+    ResponseEntity<BaseResponse<SurveyScreenshotAccessResponse>> receivedResponseScreenshot(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId,
+            @Parameter(description = "받은 확정 응답 ID", example = "123") long responseId);
 
     @Operation(summary = "설문 상세 조회", description = """
             설문 정보와 모집 현황, 내 참여 상태를 조회합니다.

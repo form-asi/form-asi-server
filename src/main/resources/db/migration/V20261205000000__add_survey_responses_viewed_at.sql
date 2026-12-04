@@ -1,0 +1,1 @@
+ALTER TABLE survey ADD COLUMN responses_viewed_at TIMESTAMP WITH TIME ZONE;

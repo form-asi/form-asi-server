@@ -6,6 +6,7 @@ import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadRespon
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -55,6 +56,27 @@ public class SurveyScreenshotStorage {
         }
     }
 
+    public SignedRead presignView(String objectKey, Duration duration) {
+        return presignRead(objectKey, duration, "inline");
+    }
+
+    public SignedRead presignDownload(String objectKey, Duration duration, long responseId) {
+        return presignRead(objectKey, duration, "attachment; filename=\"survey-response-" + responseId + "\"");
+    }
+
+    private SignedRead presignRead(String objectKey, Duration duration, String disposition) {
+        String bucket = requireBucket();
+        try {
+            var signed = presigner.presignGetObject(presign -> presign
+                    .signatureDuration(duration)
+                    .getObjectRequest(get -> get.bucket(bucket).key(objectKey)
+                            .responseContentDisposition(disposition).responseCacheControl("no-store")));
+            return new SignedRead(signed.url().toExternalForm(), signed.expiration());
+        } catch (SdkException e) {
+            throw new ApiException(ErrorCode.SCREENSHOT_STORAGE_UNAVAILABLE, e);
+        }
+    }
+
     public void validateUploadedObject(long surveyId, long responseId, String key) {
         String prefix = keyPrefix(surveyId, responseId);
         if (key == null || !key.startsWith(prefix) || !OBJECT_ID.matcher(key.substring(prefix.length())).matches()) {
@@ -97,5 +119,8 @@ public class SurveyScreenshotStorage {
 
     private static String keyPrefix(long surveyId, long responseId) {
         return "survey-screenshots/" + surveyId + "/" + responseId + "/";
+    }
+
+    public record SignedRead(String url, Instant expiresAt) {
     }
 }

@@ -7,12 +7,15 @@ import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse.Status;
+import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse.ReceivedResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Action;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.ActionReason;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.OwnResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Recruitment;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
@@ -24,6 +27,7 @@ import com.formasiserver.domain.survey.entity.SurveyResponseStatus;
 import com.formasiserver.domain.survey.entity.SurveyStatus;
 import com.formasiserver.domain.survey.entity.SurveyTargetCondition;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
+import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
 import com.formasiserver.domain.survey.repository.SurveyPurposeRepository;
 import com.formasiserver.domain.survey.repository.SurveyRepository;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository;
@@ -33,10 +37,12 @@ import com.formasiserver.domain.survey.utils.SurveyCreateRequestValidator;
 import com.formasiserver.domain.survey.utils.SurveyTargetMatcher;
 import com.formasiserver.domain.user.dto.response.UserProfileResponse;
 import com.formasiserver.domain.user.entity.User;
+import com.formasiserver.domain.user.entity.UserStatus;
 import com.formasiserver.domain.user.repository.UserRepository;
 import com.formasiserver.domain.user.service.UserService;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -62,6 +68,8 @@ public class SurveyService {
 
     private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
     private static final int DAILY_HELP_TIME_LIMIT = 200;
+    private static final Duration SCREENSHOT_RETENTION = Duration.ofDays(30);
+    private static final Duration SCREENSHOT_READ_TTL = Duration.ofMinutes(5);
 
     private final SurveyRepository surveyRepository;
     private final SurveyPurposeRepository surveyPurposeRepository;
@@ -105,6 +113,42 @@ public class SurveyService {
                 .map(response -> toListResponse(response, now))
                 .filter(response -> filter.matches(response.status()))
                 .toList();
+    }
+
+    @Transactional
+    public ReceivedSurveyResponsesResponse findReceivedResponses(UUID userId, long surveyId) {
+        requireActiveUser(userId);
+        Survey survey = surveyRepository.findByIdAndUser_UserId(surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        Instant now = Instant.now();
+        Instant lastViewedResponseSubmittedAt = survey.getLastViewedResponseSubmittedAt();
+        SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
+        List<ReceivedResponse> responses = responseRepository.findReceivedResponses(surveyId).stream()
+                .map(response -> toReceivedResponse(response, lastViewedResponseSubmittedAt))
+                .toList();
+        if (!responses.isEmpty()) {
+            surveyRepository.advanceViewedResponse(surveyId, responses.getFirst().submittedAt());
+        }
+        return new ReceivedSurveyResponsesResponse(surveyId, survey.getTitle(), survey.getDurationMinutes(),
+                seats.status(), seats.toResponse(survey.getTargetCount()), responses);
+    }
+
+    @Transactional(readOnly = true)
+    public SurveyScreenshotAccessResponse getReceivedResponseScreenshot(UUID userId, long surveyId, long responseId) {
+        requireActiveUser(userId);
+        surveyRepository.findByIdAndUser_UserId(surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        SurveyResponse response = responseRepository.findByIdAndSurvey_IdAndStatus(responseId, surveyId,
+                        SurveyResponseStatus.CONFIRMED)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        Duration ttl = screenshotReadTtl(response);
+        if (ttl.isZero()) {
+            throw new ApiException(ErrorCode.NOT_FOUND);
+        }
+        SignedRead view = screenshotStorage.presignView(response.getScreenshotKey(), ttl);
+        SignedRead download = screenshotStorage.presignDownload(response.getScreenshotKey(), ttl, responseId);
+        Instant expiresAt = view.expiresAt().isBefore(download.expiresAt()) ? view.expiresAt() : download.expiresAt();
+        return new SurveyScreenshotAccessResponse(view.url(), download.url(), expiresAt);
     }
 
     @Transactional
@@ -272,6 +316,27 @@ public class SurveyService {
         }
         return responseRepository.countRecruitmentForSurveys(surveyIds, now).stream()
                 .collect(Collectors.groupingBy(StatusCount::getSurveyId));
+    }
+
+    private ReceivedResponse toReceivedResponse(SurveyResponse response, @Nullable Instant lastViewedResponseSubmittedAt) {
+        User respondent = response.getUser();
+        String nickname = respondent.getStatus() == UserStatus.WITHDRAWN
+                ? "탈퇴한 사용자" : Objects.requireNonNullElse(respondent.getNickname(), "사용자");
+        Instant submittedAt = response.getSubmittedAt();
+        boolean newResponse = lastViewedResponseSubmittedAt == null || submittedAt.isAfter(lastViewedResponseSubmittedAt);
+        Duration ttl = screenshotReadTtl(response);
+        SignedRead preview = ttl.isZero() ? null : screenshotStorage.presignView(response.getScreenshotKey(), ttl);
+        return new ReceivedResponse(response.getId(), nickname, submittedAt, response.getPerceivedDuration(),
+                newResponse, preview == null ? null : preview.url(), preview == null ? null : preview.expiresAt());
+    }
+
+    private static Duration screenshotReadTtl(SurveyResponse response) {
+        if (response.getScreenshotKey() == null || response.getSubmittedAt() == null) {
+            return Duration.ZERO;
+        }
+        Instant retainedUntil = response.getSubmittedAt().plus(SCREENSHOT_RETENTION);
+        long secondsLeft = Duration.between(Instant.now(), retainedUntil).getSeconds();
+        return Duration.ofSeconds(Math.max(0, Math.min(secondsLeft, SCREENSHOT_READ_TTL.toSeconds())));
     }
 
     private static boolean isVisible(SurveyResponse response, List<StatusCount> counts, Instant now) {
