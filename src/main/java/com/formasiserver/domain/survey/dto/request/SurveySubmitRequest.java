@@ -18,7 +18,7 @@ public record SurveySubmitRequest(
                 - `SLIGHTLY_SHORTER` 약간 짧아요
                 - `MUCH_SHORTER` 훨씬 짧아요
                 - `UNSURE` 모르겠어요
-                """)
+                """, example = "ABOUT_THE_SAME")
         @NotNull PerceivedDuration perceivedDuration
 ) {
 }

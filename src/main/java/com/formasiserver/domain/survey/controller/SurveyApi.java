@@ -43,7 +43,14 @@ public interface SurveyApi {
     @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
     @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
     BaseResponse<List<MySurveyResponse>> mySurveyResponses(@Parameter(hidden = true) AuthenticatedUser principal,
-            @Parameter(description = "전체, 진행 중, 인정, 미인정", example = "ALL") MySurveyResponseFilter filter);
+            @Parameter(description = """
+                    URL의 `status`에 아래 코드값을 보냅니다.
+
+                    - `ALL` 전체 (기본값)
+                    - `IN_PROGRESS` 진행 중
+                    - `ACCEPTED` 인정
+                    - `NOT_ACCEPTED` 미인정
+                    """, example = "ALL") MySurveyResponseFilter filter);
 
     @Operation(summary = "설문 상세 조회", description = """
             설문 정보와 모집 현황, 내 참여 상태를 조회합니다.
