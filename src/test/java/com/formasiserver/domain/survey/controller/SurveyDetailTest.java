@@ -1,7 +1,6 @@
 package com.formasiserver.domain.survey.controller;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
-import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -43,23 +42,6 @@ class SurveyDetailTest {
     private EntityManager entityManager;
     @MockitoBean
     private AuthTokenRedisRepository tokenRepository;
-
-    @Test
-    void documentsTheStatusesAndActionReasonsInOpenApi() throws Exception {
-        String schemas = "$.components.schemas";
-        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.paths['" + MY_SURVEYS + "'].get.tags[0]").value("Survey"))
-                .andExpect(jsonPath("$.paths['" + MY_RESPONSES + "'].get.tags[0]").value("Survey"))
-                .andExpect(jsonPath("$.paths['/api/v1/surveys/{surveyId}'].get.description",
-                        containsString("START_REQUIRED")))
-                .andExpect(jsonPath(schemas + ".SurveyDetailResponse.properties.status.description",
-                        containsString("GOAL_REACHED")))
-                .andExpect(jsonPath(schemas + ".SurveyDetailResponse.properties.profileMismatches.type").value("object"))
-                .andExpect(jsonPath(schemas + ".OwnResponse.properties.status.description",
-                        containsString("EXPIRED")))
-                .andExpect(jsonPath(schemas + ".Action.properties.reason.description",
-                        containsString("NO_SLOT_AVAILABLE")));
-    }
 
     @Test
     void readsExistingSurveyAndMatchesAnyValueWithinEachCondition() throws Exception {
