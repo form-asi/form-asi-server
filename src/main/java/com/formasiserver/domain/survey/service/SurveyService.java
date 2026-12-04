@@ -1,8 +1,12 @@
 package com.formasiserver.domain.survey.service;
 
 import com.formasiserver.domain.helptime.service.HelpTimeService;
+import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
+import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
+import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
+import com.formasiserver.domain.survey.dto.response.MySurveyResponse.Status;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Action;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.ActionReason;
@@ -23,6 +27,7 @@ import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.repository.SurveyPurposeRepository;
 import com.formasiserver.domain.survey.repository.SurveyRepository;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository;
+import com.formasiserver.domain.survey.repository.SurveyResponseRepository.StatusCount;
 import com.formasiserver.domain.survey.repository.SurveyTargetConditionRepository;
 import com.formasiserver.domain.survey.utils.SurveyCreateRequestValidator;
 import com.formasiserver.domain.survey.utils.SurveyTargetMatcher;
@@ -35,10 +40,16 @@ import com.formasiserver.global.exception.ErrorCode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BinaryOperator;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
@@ -60,6 +71,41 @@ public class SurveyService {
     private final UserService userService;
     private final HelpTimeService helpTimeService;
     private final SurveyScreenshotStorage screenshotStorage;
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<MyRegisteredSurveyResponse> findRegisteredSurveys(UUID userId) {
+        Instant now = Instant.now();
+        List<Survey> surveys = surveyRepository.findAllByUser_UserIdOrderByCreatedAtDescIdDesc(userId);
+        Map<Long, List<StatusCount>> counts = recruitmentCounts(surveys.stream().map(Survey::getId).toList(), now);
+        return surveys.stream().map(survey -> {
+            SurveyRecruitment seats = SurveyRecruitment.from(survey, counts.getOrDefault(survey.getId(), List.of()));
+            return new MyRegisteredSurveyResponse(survey.getId(), survey.getTitle(), survey.getCreatedAt(),
+                    survey.getClosedAt(), survey.getDurationMinutes(), seats.status(),
+                    seats.toResponse(survey.getTargetCount()), seats.status() == SurveyStatus.OPEN, true);
+        }).toList();
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<MySurveyResponse> findSurveyResponses(UUID userId, MySurveyResponseFilter filter) {
+        Instant now = Instant.now();
+        List<SurveyResponse> history = responseRepository.findHistoryByUserId(userId);
+        List<Long> surveyIds = history.stream().map(response -> response.getSurvey().getId()).distinct().toList();
+        Map<Long, List<StatusCount>> counts = recruitmentCounts(surveyIds, now);
+        Comparator<SurveyResponse> preference = Comparator
+                .comparingInt((SurveyResponse response) -> responsePriority(response.statusAt(now)))
+                .thenComparingLong(SurveyResponse::getId);
+        Map<Long, SurveyResponse> responses = history.stream()
+                .filter(response -> isVisible(response, counts.getOrDefault(response.getSurvey().getId(), List.of()), now))
+                .collect(Collectors.toMap(response -> response.getSurvey().getId(), Function.identity(),
+                        BinaryOperator.maxBy(preference)));
+
+        return responses.values().stream()
+                .sorted(Comparator.comparing(SurveyService::activityAt).thenComparingLong(SurveyResponse::getId)
+                        .reversed())
+                .map(response -> toListResponse(response, now))
+                .filter(response -> filter.matches(response.status()))
+                .toList();
+    }
 
     @Transactional
     public SurveyCreateResponse register(UUID userId, SurveyCreateRequest request) {
@@ -104,13 +150,12 @@ public class SurveyService {
 
         Instant now = Instant.now();
         SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
-        Recruitment recruitment = new Recruitment(survey.getTargetCount(), seats.confirmed(), seats.inProgress(),
-                seats.remaining());
+        Recruitment recruitment = seats.toResponse(survey.getTargetCount());
         SurveyResponse response = findOwnResponse(surveyId, userId, now).orElse(null);
         OwnResponse ownResponse = response == null ? null : new OwnResponse(response.getId(), response.statusAt(now));
         boolean ownSurvey = survey.getUser().getUserId().equals(userId);
         Action startAction = startAction(ownSurvey, seats.status(), matched, seats.remaining(), ownResponse);
-        Action certificationAction = certificationAction(survey, seats.status(), startAction, response, ownResponse);
+        Action certificationAction = certificationAction(seats, startAction, response, ownResponse);
 
         return new SurveyDetailResponse(surveyId, survey.getTitle(), survey.getCreatedAt(), survey.getDurationMinutes(),
                 survey.getPayMinutes(), survey.getMinAge(), survey.getMaxAge(), conditions, survey.getTargetDescription(),
@@ -203,9 +248,7 @@ public class SurveyService {
         SurveyRecruitment seats = SurveyRecruitment.from(survey,
                 responseRepository.countRecruitmentByStatus(surveyId, now));
         SurveyResponseStatus slotStatus = response.statusAt(now);
-        boolean accepted = seats.confirmed() < survey.getTargetCount()
-                && canCertify(survey, seats.status(), response, slotStatus)
-                && (slotStatus != SurveyResponseStatus.EXPIRED || seats.remaining() > 0);
+        boolean accepted = seats.canCertify(response, slotStatus);
         if (!accepted) {
             response.finish(now, request.objectKey(), request.perceivedDuration(), false);
             return submissionResult(response, helpTimeService.getBalanceMinutes(userId));
@@ -221,6 +264,45 @@ public class SurveyService {
             survey.reachGoal(now);
         }
         return submissionResult(response, balance);
+    }
+
+    private Map<Long, List<StatusCount>> recruitmentCounts(Collection<Long> surveyIds, Instant now) {
+        if (surveyIds.isEmpty()) {
+            return Map.of();
+        }
+        return responseRepository.countRecruitmentForSurveys(surveyIds, now).stream()
+                .collect(Collectors.groupingBy(StatusCount::getSurveyId));
+    }
+
+    private static boolean isVisible(SurveyResponse response, List<StatusCount> counts, Instant now) {
+        SurveyResponseStatus status = response.statusAt(now);
+        return status == SurveyResponseStatus.CONFIRMED || status == SurveyResponseStatus.REJECTED
+                || SurveyRecruitment.from(response.getSurvey(), counts).canCertify(response, status);
+    }
+
+    private static MySurveyResponse toListResponse(SurveyResponse response, Instant now) {
+        Survey survey = response.getSurvey();
+        return switch (response.statusAt(now)) {
+            case CONFIRMED -> new MySurveyResponse(survey.getId(), response.getId(), survey.getTitle(),
+                    Status.ACCEPTED, response.getSubmittedAt(), Objects.requireNonNullElse(response.getPaidMinutes(), 0),
+                    null, false);
+            case REJECTED -> new MySurveyResponse(survey.getId(), response.getId(), survey.getTitle(),
+                    Status.NOT_ACCEPTED, response.getSubmittedAt(), 0, RejectionReason.SLOT_UNAVAILABLE, false);
+            case IN_PROGRESS, EXPIRED -> new MySurveyResponse(survey.getId(), response.getId(), survey.getTitle(),
+                    Status.IN_PROGRESS, null, 0, null, true);
+        };
+    }
+
+    private static int responsePriority(SurveyResponseStatus status) {
+        return switch (status) {
+            case CONFIRMED -> 2;
+            case IN_PROGRESS -> 1;
+            case EXPIRED, REJECTED -> 0;
+        };
+    }
+
+    private static Instant activityAt(SurveyResponse response) {
+        return response.getSubmittedAt() == null ? response.getStartedAt() : response.getSubmittedAt();
     }
 
     private static SurveySubmitResponse submissionResult(SurveyResponse response, long balance) {
@@ -272,23 +354,14 @@ public class SurveyService {
         return Action.available();
     }
 
-    private static Action certificationAction(Survey survey, SurveyStatus status, Action startAction,
+    private static Action certificationAction(SurveyRecruitment seats, Action startAction,
             @Nullable SurveyResponse response, @Nullable OwnResponse ownResponse) {
         if (startAction.reason() == ActionReason.OWN_SURVEY || startAction.reason() == ActionReason.ALREADY_RESPONDED) {
             return startAction;
         }
-        if (response != null && ownResponse != null && canCertify(survey, status, response, ownResponse.status())) {
+        if (response != null && ownResponse != null && seats.canCertify(response, ownResponse.status())) {
             return Action.available();
         }
         return startAction.enabled() ? new Action(true, ActionReason.START_REQUIRED) : startAction;
-    }
-
-    private static boolean canCertify(Survey survey, SurveyStatus surveyStatus, SurveyResponse response,
-            SurveyResponseStatus slotStatus) {
-        if (surveyStatus == SurveyStatus.OPEN) {
-            return slotStatus == SurveyResponseStatus.IN_PROGRESS || slotStatus == SurveyResponseStatus.EXPIRED;
-        }
-        return surveyStatus == SurveyStatus.CLOSED && slotStatus == SurveyResponseStatus.IN_PROGRESS
-                && survey.getClosedAt() != null && !response.getStartedAt().isAfter(survey.getClosedAt());
     }
 }

@@ -3,9 +3,12 @@ package com.formasiserver.domain.survey.controller;
 import static com.formasiserver.global.config.SwaggerConfig.BEARER_AUTH;
 
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
+import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
+import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
+import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
@@ -17,10 +20,30 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.List;
 
 @Tag(name = "Survey", description = "설문 등록, 조회, 참여 및 인증")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface SurveyApi {
+
+    @Operation(summary = "내가 등록한 설문 목록 조회", description = "본인이 등록한 설문과 모집 현황을 등록일 최신순으로 반환합니다.")
+    @ApiResponse(responseCode = "200", description = "등록한 설문 목록 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    BaseResponse<List<MyRegisteredSurveyResponse>> myRegisteredSurveys(
+            @Parameter(hidden = true) AuthenticatedUser principal);
+
+    @Operation(summary = "내가 응답한 설문 목록 조회", description = """
+            설문당 본인의 응답 한 건을 반환합니다. 확정 응답, 유효한 슬롯, 최신 이력 순으로 우선합니다.
+            제출한 응답은 제출 시각, 미제출 슬롯은 시작 시각을 기준으로 최신순으로 정렬합니다.
+            모집 중에 빈자리가 있으면 만료된 미제출 슬롯도 `IN_PROGRESS`로 표시합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "응답한 설문 목록 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "올바르지 않은 상태 필터")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    BaseResponse<List<MySurveyResponse>> mySurveyResponses(@Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "전체, 진행 중, 인정, 미인정", example = "ALL") MySurveyResponseFilter filter);
 
     @Operation(summary = "설문 상세 조회", description = """
             설문 정보와 모집 현황, 내 참여 상태를 조회합니다.

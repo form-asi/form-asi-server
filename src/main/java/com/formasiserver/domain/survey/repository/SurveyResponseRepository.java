@@ -3,6 +3,7 @@ package com.formasiserver.domain.survey.repository;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
 import com.formasiserver.domain.survey.entity.SurveyResponseStatus;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -12,15 +13,27 @@ import org.springframework.data.repository.query.Param;
 
 public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, Long> {
 
+    default List<StatusCount> countRecruitmentByStatus(long surveyId, Instant now) {
+        return countRecruitmentForSurveys(List.of(surveyId), now);
+    }
+
     @Query("""
-            select response.status as status, count(response) as count
+            select response.survey.id as surveyId, response.status as status, count(response) as count
             from SurveyResponse response
-            where response.survey.id = :surveyId
+            where response.survey.id in :surveyIds
                 and (response.status = CONFIRMED
                     or (response.status = IN_PROGRESS and response.expiresAt > :now))
-            group by response.status
+            group by response.survey.id, response.status
             """)
-    List<StatusCount> countRecruitmentByStatus(@Param("surveyId") long surveyId, @Param("now") Instant now);
+    List<StatusCount> countRecruitmentForSurveys(@Param("surveyIds") Collection<Long> surveyIds,
+            @Param("now") Instant now);
+
+    @Query("""
+            select response from SurveyResponse response
+            join fetch response.survey
+            where response.user.userId = :userId
+            """)
+    List<SurveyResponse> findHistoryByUserId(@Param("userId") UUID userId);
 
     @Query("""
             select coalesce(sum(case when response.status = CONFIRMED then response.paidMinutes
@@ -45,6 +58,8 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
     Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdOrderByIdDesc(long surveyId, UUID userId);
 
     interface StatusCount {
+
+        long getSurveyId();
 
         SurveyResponseStatus getStatus();
 
