@@ -13,7 +13,7 @@ public enum ErrorCode {
     INVALID_NICKNAME(HttpStatus.BAD_REQUEST, "INVALID_NICKNAME", "닉네임은 한글, 영문, 숫자로 2~10자를 입력해주세요."),
     NICKNAME_ALREADY_IN_USE(HttpStatus.CONFLICT, "NICKNAME_ALREADY_IN_USE", "이미 사용 중인 닉네임입니다."),
     ONBOARDING_ALREADY_COMPLETED(HttpStatus.CONFLICT, "ONBOARDING_ALREADY_COMPLETED", "이미 프로필 입력을 완료했습니다."),
-    INSUFFICIENT_HELP_TIME(HttpStatus.CONFLICT, "INSUFFICIENT_HELP_TIME", "설문 등록에 필요한 도움 시간이 부족합니다."),
+    INSUFFICIENT_HELP_TIME(HttpStatus.CONFLICT, "INSUFFICIENT_HELP_TIME", "필요한 도움 시간이 부족합니다."),
     OWN_SURVEY(HttpStatus.FORBIDDEN, "OWN_SURVEY", "내가 등록한 설문에는 참여할 수 없어요."),
     PROFILE_MISMATCH(HttpStatus.FORBIDDEN, "PROFILE_MISMATCH", "설문 참여 대상 조건에 맞지 않아요."),
     ALREADY_RESPONDED(HttpStatus.CONFLICT, "ALREADY_RESPONDED", "이미 응답한 설문이에요."),

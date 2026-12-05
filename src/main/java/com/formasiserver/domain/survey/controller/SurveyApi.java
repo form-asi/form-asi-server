@@ -10,6 +10,7 @@ import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
@@ -35,6 +36,18 @@ public interface SurveyApi {
     @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
     BaseResponse<List<MyRegisteredSurveyResponse>> myRegisteredSurveys(
             @Parameter(hidden = true) AuthenticatedUser principal);
+
+    @Operation(summary = "내 설문 조기 마감", description = """
+            모집을 종료하고 빈자리 몫의 시간은 즉시 반환합니다. 이미 시작한 유효 슬롯은 만료 전까지 제출할 수 있습니다.
+            마감 후 제출 없이 만료된 슬롯의 시간은 자동 반환됩니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "설문 조기 마감 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "SURVEY_CLOSED. 이미 마감되었거나 목표 인원을 달성했습니다.")
+    BaseResponse<SurveyCloseResponse> close(@Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId);
 
     @Operation(summary = "내가 응답한 설문 목록 조회", description = """
             설문당 본인의 응답 한 건을 반환합니다. 확정 응답, 유효한 슬롯, 최신 이력 순으로 우선합니다.

@@ -28,4 +28,7 @@ public interface SurveyRepository extends JpaRepository<Survey, Long> {
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Survey> findForUpdateById(long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Survey> findForUpdateByIdAndUser_UserId(long id, UUID userId);
 }

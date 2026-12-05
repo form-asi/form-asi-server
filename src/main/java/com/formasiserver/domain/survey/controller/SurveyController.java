@@ -8,6 +8,7 @@ import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
@@ -48,6 +49,13 @@ public class SurveyController implements SurveyApi {
             @AuthenticationPrincipal AuthenticatedUser principal) {
         requireCompletedOnboarding(principal);
         return BaseResponse.success(surveyService.findRegisteredSurveys(principal.userId()));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/close")
+    public BaseResponse<SurveyCloseResponse> close(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId) {
+        return BaseResponse.success(surveyService.closeEarly(principal.userId(), surveyId));
     }
 
     @Override

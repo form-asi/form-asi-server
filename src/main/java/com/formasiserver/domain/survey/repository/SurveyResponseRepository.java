@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -27,6 +28,26 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
             """)
     List<StatusCount> countRecruitmentForSurveys(@Param("surveyIds") Collection<Long> surveyIds,
             @Param("now") Instant now);
+
+    @Modifying
+    @Query("""
+            update SurveyResponse response set response.closeRefundPending = true
+            where response.survey.id = :surveyId and response.status = IN_PROGRESS and response.expiresAt > :now
+            """)
+    void retainActiveSlotsOnClose(@Param("surveyId") long surveyId, @Param("now") Instant now);
+
+    @Query("""
+            select distinct response.survey.id from SurveyResponse response
+            where response.closeRefundPending = true and response.expiresAt <= :now
+            """)
+    List<Long> findSurveyIdsWithExpiredCloseRefunds(@Param("now") Instant now);
+
+    @Query("""
+            select response from SurveyResponse response
+            where response.survey.id = :surveyId and response.closeRefundPending = true and response.expiresAt <= :now
+            order by response.expiresAt, response.id
+            """)
+    List<SurveyResponse> findExpiredCloseRefunds(@Param("surveyId") long surveyId, @Param("now") Instant now);
 
     @Query("""
             select response from SurveyResponse response

@@ -9,6 +9,7 @@ import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse.Status;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse.ReceivedResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Action;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.ActionReason;
@@ -113,6 +114,40 @@ public class SurveyService {
                 .map(response -> toListResponse(response, now))
                 .filter(response -> filter.matches(response.status()))
                 .toList();
+    }
+
+    @Transactional
+    public SurveyCloseResponse closeEarly(UUID userId, long surveyId) {
+        requireActiveUser(userId);
+        Survey survey = surveyRepository.findForUpdateByIdAndUser_UserId(surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        Instant now = Instant.now();
+        SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
+        if (seats.status() != SurveyStatus.OPEN) {
+            throw new ApiException(ErrorCode.SURVEY_CLOSED);
+        }
+        if (seats.inProgress() > 0) {
+            responseRepository.retainActiveSlotsOnClose(surveyId, now);
+        }
+        int unusedMinutes = Math.toIntExact(seats.remaining() * survey.getPayMinutes());
+        int returnedMinutes = unusedMinutes == 0 ? 0
+                : helpTimeService.refundSurveyReserve(survey, null, unusedMinutes, now);
+        survey.closeEarly(now);
+        return new SurveyCloseResponse(surveyId, survey.getStatus(), now, returnedMinutes,
+                Math.toIntExact(seats.inProgress() * survey.getPayMinutes()));
+    }
+
+    @Transactional
+    public void settleExpiredCloseRefunds(long surveyId) {
+        Survey survey = surveyRepository.findForUpdateById(surveyId).orElse(null);
+        if (survey == null) {
+            return;
+        }
+        Instant now = Instant.now();
+        for (SurveyResponse response : responseRepository.findExpiredCloseRefunds(surveyId, now)) {
+            helpTimeService.refundSurveyReserve(survey, response.getId(), survey.getPayMinutes(), now);
+            response.settleCloseRefund();
+        }
     }
 
     @Transactional

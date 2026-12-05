@@ -78,6 +78,11 @@ public class Survey extends BaseTimeEntity {
         this.closedAt = now;
     }
 
+    public void closeEarly(Instant now) {
+        this.status = SurveyStatus.CLOSED;
+        this.closedAt = now;
+    }
+
     @Builder
     private Survey(User user, String title, String externalUrl, int targetCount, int durationMinutes,
             String targetDescription, String rewardDescription, String introduction, Integer minAge, Integer maxAge) {

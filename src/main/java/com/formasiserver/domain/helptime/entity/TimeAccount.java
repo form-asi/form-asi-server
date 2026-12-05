@@ -14,6 +14,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
+import java.util.Optional;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -70,14 +71,20 @@ public class TimeAccount extends BaseTimeEntity {
         balance = Math.addExact(balance, minutes);
     }
 
-    public TimeAccount reserveForSurvey(Survey survey, int requiredMinutes, boolean bonusActive) {
-        int usableBonusBalance = bonusActive ? bonusBalance : Math.min(0, bonusBalance);
-        long availableMinutes = (long) balance + usableBonusBalance;
-        if (availableMinutes < requiredMinutes) {
-            throw ApiException.insufficientHelpTime(requiredMinutes, availableMinutes);
+    public void restoreBonusMinutes(int minutes) {
+        bonusBalance = Math.addExact(bonusBalance, minutes);
+    }
+
+    public long getAvailableMinutes(boolean bonusActive) {
+        return (long) balance + usableBonusBalance(bonusActive);
+    }
+
+    public Optional<TimeAccount> tryReserveForSurvey(Survey survey, int requiredMinutes, boolean bonusActive) {
+        if (getAvailableMinutes(bonusActive) < requiredMinutes) {
+            return Optional.empty();
         }
 
-        int reservedBonus = Math.min(requiredMinutes, Math.max(0, usableBonusBalance));
+        int reservedBonus = Math.min(requiredMinutes, Math.max(0, usableBonusBalance(bonusActive)));
         int reservedRegular = requiredMinutes - reservedBonus;
         balance -= reservedRegular;
         bonusBalance -= reservedBonus;
@@ -87,6 +94,10 @@ public class TimeAccount extends BaseTimeEntity {
         reserve.survey = survey;
         reserve.balance = reservedRegular;
         reserve.bonusBalance = reservedBonus;
-        return reserve;
+        return Optional.of(reserve);
+    }
+
+    private int usableBonusBalance(boolean bonusActive) {
+        return bonusActive ? bonusBalance : Math.min(0, bonusBalance);
     }
 }

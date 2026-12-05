@@ -19,6 +19,7 @@ import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
+import com.formasiserver.domain.survey.service.SurveyCloseRefundScheduler;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import com.jayway.jsonpath.JsonPath;
@@ -50,7 +51,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 
-@SpringBootTest
+@SpringBootTest(properties = "survey.close-refund.interval=1d")
 @AutoConfigureMockMvc
 class SurveyStartTest {
 
@@ -59,6 +60,7 @@ class SurveyStartTest {
     private static final String SUBMIT = "/api/v1/surveys/{surveyId}/responses/{responseId}/submit";
     private static final String RECEIVED = "/api/v1/surveys/{surveyId}/responses";
     private static final String SCREENSHOT = RECEIVED + "/{responseId}/screenshot";
+    private static final String CLOSE = "/api/v1/surveys/{surveyId}/close";
     private static final String OBJECT_KEY = "screenshot-key";
 
     @Autowired
@@ -67,6 +69,8 @@ class SurveyStartTest {
     private JwtProvider jwtProvider;
     @Autowired
     private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private SurveyCloseRefundScheduler closeRefundScheduler;
     @MockitoBean
     private AuthTokenRedisRepository tokenRepository;
     @MockitoBean
@@ -79,6 +83,16 @@ class SurveyStartTest {
     void cleanUp() {
         for (long surveyId : surveys) {
             jdbcTemplate.update("""
+                    UPDATE time_account SET balance = balance - refund.amount
+                    FROM (
+                        SELECT t.time_account_id, SUM(t.amount) AS amount
+                        FROM time_transaction t JOIN time_transfer f ON f.id = t.time_transfer_id
+                        WHERE f.survey_id = ?
+                        GROUP BY t.time_account_id
+                    ) refund
+                    WHERE time_account.id = refund.time_account_id AND owner_type = 'BONUS_ISSUER'
+                    """, surveyId);
+            jdbcTemplate.update("""
                     DELETE FROM time_transaction WHERE time_transfer_id IN
                         (SELECT id FROM time_transfer WHERE survey_id = ?)
                     """, surveyId);
@@ -89,6 +103,7 @@ class SurveyStartTest {
             jdbcTemplate.update("DELETE FROM survey WHERE id = ?", surveyId);
         }
         for (UUID userId : users) {
+            jdbcTemplate.update("DELETE FROM signup_bonus WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM time_account WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM user_profile WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM users WHERE user_id = ?", userId);
@@ -486,6 +501,150 @@ class SurveyStartTest {
     }
 
     @Test
+    void closesOnlyTheOwnersSurveyAndSettlesEachHeldSlotOnce() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID accepted = member("ACTIVE");
+        UUID valid = member("ACTIVE");
+        UUID late = member("ACTIVE");
+        UUID noSubmission = member("ACTIVE");
+        long surveyId = survey(owner, 6, 5);
+        reserve(surveyId, 30, 0);
+        createOwnerAccount(owner);
+        submit(surveyId, startSlot(surveyId, accepted), accepted).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+        long validSlot = startSlot(surveyId, valid);
+        long lateSlot = startSlot(surveyId, late);
+        long silentSlot = startSlot(surveyId, noSubmission);
+        long alreadyExpired = startSlot(surveyId, member("ACTIVE"));
+        expire(alreadyExpired);
+
+        mvc.perform(post(CLOSE, surveyId)).andExpect(status().isUnauthorized());
+        close(surveyId, accepted).andExpect(status().isNotFound());
+        close(surveyId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CLOSED"))
+                .andExpect(jsonPath("$.data.closedAt").isString())
+                .andExpect(jsonPath("$.data.returnedMinutes").value(10))
+                .andExpect(jsonPath("$.data.retainedMinutes").value(15));
+        close(surveyId, owner).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SURVEY_CLOSED"));
+        start(surveyId, member("ACTIVE")).andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT balance FROM time_account WHERE user_id = ?
+                """, Integer.class, owner)).isEqualTo(10);
+        closeRefundScheduler.settleExpiredSlots();
+        assertThat(transferCount(surveyId)).isEqualTo(2);
+
+        submit(surveyId, validSlot, valid).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+        expire(lateSlot);
+        expire(silentSlot);
+        submit(surveyId, lateSlot, late).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"));
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(closeRefundScheduler::settleExpiredSlots);
+            var second = executor.submit(closeRefundScheduler::settleExpiredSlots);
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        }
+        closeRefundScheduler.settleExpiredSlots();
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT response_id FROM time_transfer WHERE survey_id = ? AND type = 'SURVEY_SLOT_EXPIRED_REFUND'
+                ORDER BY response_id
+                """, Long.class, surveyId)).containsExactly(lateSlot, silentSlot);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?",
+                Integer.class, owner)).isEqualTo(20);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE survey_id = ?",
+                Integer.class, surveyId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM survey_response WHERE survey_id = ? AND close_refund_pending
+                """, Long.class, surveyId)).isZero();
+        mvc.perform(get("/api/v1/users/me/help-time")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(owner).value()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[*].reason", Matchers.containsInAnyOrder(
+                        "SURVEY_CLOSE_REFUND", "SURVEY_SLOT_EXPIRED_REFUND", "SURVEY_SLOT_EXPIRED_REFUND")));
+    }
+
+    @Test
+    void closesAndPaysAnInTimeSubmissionWhenBothRequestsRunTogether() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        createOwnerAccount(owner);
+        reserve(surveyId, 10, 0);
+        long slot = startSlot(surveyId, participant);
+
+        runTogether(
+                () -> close(surveyId, owner).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.returnedMinutes").value(5)).andReturn(),
+                () -> submit(surveyId, slot, participant).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.status").value("CONFIRMED")).andReturn());
+
+        assertThat(transferCount(surveyId)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE survey_id = ?",
+                Integer.class, surveyId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT close_refund_pending FROM survey_response WHERE id = ?",
+                Boolean.class, slot)).isFalse();
+    }
+
+    @Test
+    void restoresValidBonusAndReclaimsExpiredBonusWithoutCreditingTheOwner() throws Exception {
+        UUID owner = member("ACTIVE");
+        long surveyId = survey(owner, 1, 5);
+        createOwnerAccount(owner);
+        reserve(surveyId, 2, 3);
+        jdbcTemplate.update("""
+                INSERT INTO signup_bonus (user_id, granted_minutes, granted_at, expires_at, created_at, updated_at)
+                VALUES (?, 15, now() - interval '1 day', now() + interval '29 days', now(), now())
+                """, owner);
+
+        close(surveyId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.returnedMinutes").value(5));
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", owner))
+                .containsEntry("balance", 2).containsEntry("bonus_balance", 3);
+
+        long secondSurvey = survey(owner, 1, 5);
+        reserve(secondSurvey, 3, 2);
+        long held = startSlot(secondSurvey, member("ACTIVE"));
+        close(secondSurvey, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.returnedMinutes").value(0))
+                .andExpect(jsonPath("$.data.retainedMinutes").value(5));
+        jdbcTemplate.update("""
+                UPDATE signup_bonus SET expires_at = now() - interval '1 second' WHERE user_id = ?
+                """, owner);
+        expire(held);
+        closeRefundScheduler.settleExpiredSlots();
+
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", owner))
+                .containsEntry("balance", 5).containsEntry("bonus_balance", 3);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT a.owner_type, t.amount, t.bonus_amount
+                FROM time_transaction t JOIN time_transfer f ON f.id = t.time_transfer_id
+                JOIN time_account a ON a.id = t.time_account_id
+                WHERE f.response_id = ? ORDER BY a.owner_type
+                """, held)).containsExactly(
+                Map.of("owner_type", "BONUS_ISSUER", "amount", 2, "bonus_amount", 0),
+                Map.of("owner_type", "SURVEY", "amount", -3, "bonus_amount", -2),
+                Map.of("owner_type", "USER", "amount", 3, "bonus_amount", 0));
+    }
+
+    @Test
+    void rollsBackClosureAndPendingSlotsWhenTheRefundCannotBePaid() throws Exception {
+        UUID owner = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        reserve(surveyId, 4, 0);
+        long slot = startSlot(surveyId, member("ACTIVE"));
+
+        close(surveyId, owner).andExpect(status().isInternalServerError());
+        assertThat(jdbcTemplate.queryForMap("SELECT status, closed_at FROM survey WHERE id = ?", surveyId))
+                .containsEntry("status", "OPEN").containsEntry("closed_at", null);
+        assertThat(jdbcTemplate.queryForObject("SELECT close_refund_pending FROM survey_response WHERE id = ?",
+                Boolean.class, slot)).isFalse();
+        assertThat(transferCount(surveyId)).isZero();
+    }
+
+    @Test
     void onlySlotsStillValidAfterEarlyClosureArePaid() throws Exception {
         long surveyId = survey(member("ACTIVE"), 2, 5);
         reserve(surveyId, 5, 0);
@@ -566,6 +725,13 @@ class SurveyStartTest {
                 """, surveyId, balance, bonus);
     }
 
+    private void createOwnerAccount(UUID owner) {
+        jdbcTemplate.update("""
+                INSERT INTO time_account (user_id, owner_type, created_at, updated_at)
+                VALUES (?, 'USER', now(), now())
+                """, owner);
+    }
+
     private long transferCount(long surveyId) {
         return jdbcTemplate.queryForObject("SELECT count(*) FROM time_transfer WHERE survey_id = ?", Long.class, surveyId);
     }
@@ -621,6 +787,11 @@ class SurveyStartTest {
     private ResultActions start(long surveyId, UUID userId) throws Exception {
         String access = jwtProvider.issueAccessToken(userId).value();
         return mvc.perform(post(START, surveyId).header(HttpHeaders.AUTHORIZATION, "Bearer " + access));
+    }
+
+    private ResultActions close(long surveyId, UUID userId) throws Exception {
+        return mvc.perform(post(CLOSE, surveyId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value()));
     }
 
     private ResultActions received(long surveyId, UUID owner) throws Exception {

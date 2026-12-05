@@ -43,6 +43,8 @@ springdoc:
     path: /api-docs
 
 survey:
+  close-refund:
+    interval: ${SURVEY_CLOSE_REFUND_INTERVAL:1m}
   screenshot:
     bucket: ${SURVEY_SCREENSHOT_S3_BUCKET:}
     region: ${AWS_REGION:}
