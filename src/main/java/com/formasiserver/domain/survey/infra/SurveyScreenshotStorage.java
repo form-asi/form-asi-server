@@ -38,8 +38,16 @@ public class SurveyScreenshotStorage {
     private final SurveyScreenshotProperties properties;
 
     public SurveyScreenshotUploadResponse presignUpload(long surveyId, long responseId, String contentType) {
+        return presignUpload(screenshotPrefix(surveyId, responseId), contentType);
+    }
+
+    public SurveyScreenshotUploadResponse presignReportEvidenceUpload(long surveyId, long responseId, String contentType) {
+        return presignUpload(reportEvidencePrefix(surveyId, responseId), contentType);
+    }
+
+    private SurveyScreenshotUploadResponse presignUpload(String prefix, String contentType) {
         String bucket = requireBucket();
-        String key = keyPrefix(surveyId, responseId) + UUID.randomUUID();
+        String key = prefix + UUID.randomUUID();
         try {
             PresignedPutObjectRequest signed = presigner.presignPutObject(presign -> presign
                     .signatureDuration(UPLOAD_TTL)
@@ -78,7 +86,14 @@ public class SurveyScreenshotStorage {
     }
 
     public void validateUploadedObject(long surveyId, long responseId, String key) {
-        String prefix = keyPrefix(surveyId, responseId);
+        validateUploadedObject(screenshotPrefix(surveyId, responseId), key);
+    }
+
+    public void validateReportEvidence(long surveyId, long responseId, String key) {
+        validateUploadedObject(reportEvidencePrefix(surveyId, responseId), key);
+    }
+
+    private void validateUploadedObject(String prefix, String key) {
         if (key == null || !key.startsWith(prefix) || !OBJECT_ID.matcher(key.substring(prefix.length())).matches()) {
             throw new ApiException(ErrorCode.INVALID_SCREENSHOT);
         }
@@ -117,8 +132,12 @@ public class SurveyScreenshotStorage {
         return bucket;
     }
 
-    private static String keyPrefix(long surveyId, long responseId) {
+    private static String screenshotPrefix(long surveyId, long responseId) {
         return "survey-screenshots/" + surveyId + "/" + responseId + "/";
+    }
+
+    private static String reportEvidencePrefix(long surveyId, long responseId) {
+        return "report-evidence/" + surveyId + "/" + responseId + "/";
     }
 
     public record SignedRead(String url, Instant expiresAt) {

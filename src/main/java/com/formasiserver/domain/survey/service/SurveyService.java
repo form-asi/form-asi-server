@@ -3,6 +3,7 @@ package com.formasiserver.domain.survey.service;
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.helptime.service.HelpTimeService.TargetIncreaseFunding;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
+import com.formasiserver.domain.survey.dto.request.ReportSubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
@@ -11,6 +12,9 @@ import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse.Status;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse.ReceivedResponse;
+import com.formasiserver.domain.survey.dto.response.ReportDetailResponse;
+import com.formasiserver.domain.survey.dto.response.ReportDetailResponse.EvidenceImage;
+import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Action;
@@ -25,6 +29,8 @@ import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse.RejectionReason;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
+import com.formasiserver.domain.survey.entity.Report;
+import com.formasiserver.domain.survey.entity.ReportReason;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyPurpose;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
@@ -33,6 +39,7 @@ import com.formasiserver.domain.survey.entity.SurveyStatus;
 import com.formasiserver.domain.survey.entity.SurveyTargetCondition;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
+import com.formasiserver.domain.survey.repository.ReportRepository;
 import com.formasiserver.domain.survey.repository.SurveyPurposeRepository;
 import com.formasiserver.domain.survey.repository.SurveyRepository;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository;
@@ -62,10 +69,13 @@ import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
 import org.jspecify.annotations.Nullable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 @Service
 @RequiredArgsConstructor
@@ -75,6 +85,8 @@ public class SurveyService {
     private static final int DAILY_HELP_TIME_LIMIT = 200;
     private static final Duration SCREENSHOT_RETENTION = Duration.ofDays(30);
     private static final Duration SCREENSHOT_READ_TTL = Duration.ofMinutes(5);
+    private static final Duration REPORT_WINDOW = Duration.ofDays(7);
+    private static final String REPORT_UNIQUE_INDEX = "ux_report_survey_response";
 
     private final SurveyRepository surveyRepository;
     private final SurveyPurposeRepository surveyPurposeRepository;
@@ -84,6 +96,7 @@ public class SurveyService {
     private final UserService userService;
     private final HelpTimeService helpTimeService;
     private final SurveyScreenshotStorage screenshotStorage;
+    private final ReportRepository reportRepository;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<MyRegisteredSurveyResponse> findRegisteredSurveys(UUID userId) {
@@ -229,8 +242,10 @@ public class SurveyService {
         Instant now = Instant.now();
         Instant lastViewedResponseSubmittedAt = survey.getLastViewedResponseSubmittedAt();
         SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
+        Map<Long, Report> reports = reportRepository.findAllBySurveyResponse_Survey_Id(surveyId).stream()
+                .collect(Collectors.toMap(report -> report.getSurveyResponse().getId(), Function.identity()));
         List<ReceivedResponse> responses = responseRepository.findReceivedResponses(surveyId).stream()
-                .map(response -> toReceivedResponse(response, lastViewedResponseSubmittedAt))
+                .map(response -> toReceivedResponse(response, lastViewedResponseSubmittedAt, reports.get(response.getId()), now))
                 .toList();
         if (!responses.isEmpty()) {
             surveyRepository.advanceViewedResponse(surveyId, responses.getFirst().submittedAt());
@@ -241,12 +256,7 @@ public class SurveyService {
 
     @Transactional(readOnly = true)
     public SurveyScreenshotAccessResponse getReceivedResponseScreenshot(UUID userId, long surveyId, long responseId) {
-        requireActiveUser(userId);
-        surveyRepository.findByIdAndUser_UserId(surveyId, userId)
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
-        SurveyResponse response = responseRepository.findByIdAndSurvey_IdAndStatus(responseId, surveyId,
-                        SurveyResponseStatus.CONFIRMED)
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        SurveyResponse response = requireOwnedConfirmedResponse(userId, surveyId, responseId);
         Duration ttl = screenshotReadTtl(response);
         if (ttl.isZero()) {
             throw new ApiException(ErrorCode.NOT_FOUND);
@@ -255,6 +265,73 @@ public class SurveyService {
         SignedRead download = screenshotStorage.presignDownload(response.getScreenshotKey(), ttl, responseId);
         Instant expiresAt = view.expiresAt().isBefore(download.expiresAt()) ? view.expiresAt() : download.expiresAt();
         return new SurveyScreenshotAccessResponse(view.url(), download.url(), expiresAt);
+    }
+
+    @Transactional(readOnly = true)
+    public SurveyScreenshotUploadResponse createReportEvidenceUpload(UUID userId, long surveyId, long responseId,
+            String contentType) {
+        requireReportableResponse(userId, surveyId, responseId);
+        return screenshotStorage.presignReportEvidenceUpload(surveyId, responseId, contentType);
+    }
+
+    @Transactional
+    public ReportSubmitResponse submitReport(UUID userId, long surveyId, long responseId, ReportSubmitRequest request) {
+        SurveyResponse response = requireReportableResponse(userId, surveyId, responseId);
+        if (request.reason() == ReportReason.OTHER && !StringUtils.hasText(request.reasonOther())) {
+            throw new ApiException(ErrorCode.REPORT_REASON_OTHER_REQUIRED);
+        }
+        List<String> evidenceKeys = request.evidenceKeys().stream().distinct().toList();
+        evidenceKeys.forEach(key -> screenshotStorage.validateReportEvidence(surveyId, responseId, key));
+
+        String reasonOther = request.reason() == ReportReason.OTHER ? request.reasonOther() : null;
+        Report report = Report.submit(response, request.reason(), reasonOther, request.details(), evidenceKeys);
+        try {
+            reportRepository.save(report);
+        } catch (DataIntegrityViolationException exception) {
+            if (exception.getCause() instanceof ConstraintViolationException violation
+                    && REPORT_UNIQUE_INDEX.equals(violation.getConstraintName())) {
+                throw new ApiException(ErrorCode.RESPONSE_ALREADY_REPORTED, exception);
+            }
+            throw exception;
+        }
+        return new ReportSubmitResponse(report.getId(), report.getStatus());
+    }
+
+    @Transactional(readOnly = true)
+    public ReportDetailResponse getReportDetail(UUID userId, long surveyId, long responseId) {
+        SurveyResponse response = requireOwnedConfirmedResponse(userId, surveyId, responseId);
+        Report report = reportRepository.findBySurveyResponse_Id(responseId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        List<EvidenceImage> evidenceImages = report.getEvidence().stream()
+                .map(evidence -> screenshotStorage.presignView(evidence.getObjectKey(), SCREENSHOT_READ_TTL))
+                .map(signed -> new EvidenceImage(signed.url(), signed.expiresAt()))
+                .toList();
+        return new ReportDetailResponse(report.getId(), report.getStatus(), report.getCreatedAt(),
+                surveyId, response.getSurvey().getTitle(), responseId, responseNickname(response.getUser()),
+                response.getSubmittedAt(), report.getReason(), report.getReasonOther(), report.getDetails(), evidenceImages);
+    }
+
+    private SurveyResponse requireReportableResponse(UUID userId, long surveyId, long responseId) {
+        SurveyResponse response = requireOwnedConfirmedResponse(userId, surveyId, responseId);
+        if (reportRepository.existsBySurveyResponse_Id(responseId)) {
+            throw new ApiException(ErrorCode.RESPONSE_ALREADY_REPORTED);
+        }
+        if (!isWithinReportWindow(response.getSubmittedAt(), Instant.now())) {
+            throw new ApiException(ErrorCode.REPORT_WINDOW_EXPIRED);
+        }
+        return response;
+    }
+
+    private static boolean isWithinReportWindow(@Nullable Instant submittedAt, Instant now) {
+        return submittedAt != null && now.isBefore(submittedAt.plus(REPORT_WINDOW));
+    }
+
+    private SurveyResponse requireOwnedConfirmedResponse(UUID userId, long surveyId, long responseId) {
+        requireActiveUser(userId);
+        surveyRepository.findByIdAndUser_UserId(surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        return responseRepository.findByIdAndSurvey_IdAndStatus(responseId, surveyId, SurveyResponseStatus.CONFIRMED)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
     }
 
     @Transactional
@@ -424,16 +501,22 @@ public class SurveyService {
                 .collect(Collectors.groupingBy(StatusCount::getSurveyId));
     }
 
-    private ReceivedResponse toReceivedResponse(SurveyResponse response, @Nullable Instant lastViewedResponseSubmittedAt) {
-        User respondent = response.getUser();
-        String nickname = respondent.getStatus() == UserStatus.WITHDRAWN
-                ? "탈퇴한 사용자" : Objects.requireNonNullElse(respondent.getNickname(), "사용자");
+    private ReceivedResponse toReceivedResponse(SurveyResponse response, @Nullable Instant lastViewedResponseSubmittedAt,
+            @Nullable Report report, Instant now) {
         Instant submittedAt = response.getSubmittedAt();
         boolean newResponse = lastViewedResponseSubmittedAt == null || submittedAt.isAfter(lastViewedResponseSubmittedAt);
         Duration ttl = screenshotReadTtl(response);
         SignedRead preview = ttl.isZero() ? null : screenshotStorage.presignView(response.getScreenshotKey(), ttl);
-        return new ReceivedResponse(response.getId(), nickname, submittedAt, response.getPerceivedDuration(),
-                newResponse, preview == null ? null : preview.url(), preview == null ? null : preview.expiresAt());
+        boolean canReport = report == null && isWithinReportWindow(submittedAt, now);
+        return new ReceivedResponse(response.getId(), responseNickname(response.getUser()), submittedAt,
+                response.getPerceivedDuration(), newResponse, preview == null ? null : preview.url(),
+                preview == null ? null : preview.expiresAt(), canReport, report == null ? null : report.getId(),
+                report == null ? null : report.getStatus());
+    }
+
+    private static String responseNickname(User respondent) {
+        return respondent.getStatus() == UserStatus.WITHDRAWN
+                ? "탈퇴한 사용자" : Objects.requireNonNullElse(respondent.getNickname(), "사용자");
     }
 
     private static Duration screenshotReadTtl(SurveyResponse response) {

@@ -51,6 +51,9 @@ class SurveyScreenshotStorageTest {
                     .containsEntry("if-none-match", "*").doesNotContainKey("host");
             assertThat(upload.expiresAt()).isBetween(before.plusSeconds(299), Instant.now().plusSeconds(301));
             assertThat(signingStorage.presignUpload(1, 2, "image/png").objectKey()).isNotEqualTo(upload.objectKey());
+            var evidence = signingStorage.presignReportEvidenceUpload(1, 2, "image/png");
+            assertThat(evidence.objectKey()).startsWith("report-evidence/1/2/");
+            assertThat(evidence.headers()).containsEntry("if-none-match", "*");
         }
         verifyNoInteractions(s3);
     }
@@ -99,6 +102,17 @@ class SurveyScreenshotStorageTest {
         verifyNoInteractions(s3);
         when(s3.headObject(head)).thenThrow(S3Exception.builder().statusCode(404).build());
         assertInvalidScreenshot(1, 2);
+    }
+
+    @Test
+    void reportEvidenceOnlyAcceptsKeysInTheReportedResponseEvidencePath() {
+        assertThatThrownBy(() -> storage.validateReportEvidence(1, 2, key))
+                .isInstanceOfSatisfying(ApiException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INVALID_SCREENSHOT));
+        assertThatThrownBy(() -> storage.validateReportEvidence(1, 2, "report-evidence/1/3/" + UUID.randomUUID()))
+                .isInstanceOfSatisfying(ApiException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INVALID_SCREENSHOT));
+        verifyNoInteractions(s3);
     }
 
     private void assertInvalidScreenshot(long surveyId, long responseId) {

@@ -2,6 +2,7 @@ package com.formasiserver.domain.survey.dto.response;
 
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse.Recruitment;
 import com.formasiserver.domain.survey.entity.PerceivedDuration;
+import com.formasiserver.domain.survey.entity.Report.Status;
 import com.formasiserver.domain.survey.entity.SurveyStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
@@ -39,7 +40,13 @@ public record ReceivedSurveyResponsesResponse(
             @Schema(description = "인증 이미지 미리보기 URL. 이미지가 없거나 보관 기간이 지났으면 null입니다.",
                     example = "https://example.com/signed-view") @Nullable String screenshotUrl,
             @Schema(description = "미리보기 URL의 만료 시각. URL이 없으면 null입니다.", example = "2026-12-04T15:17:00Z")
-            @Nullable Instant screenshotUrlExpiresAt
+            @Nullable Instant screenshotUrlExpiresAt,
+            @Schema(description = "신고 기록이 없고 제출 후 7일 이내면 true입니다.", example = "true")
+            boolean canReport,
+            @Schema(description = "신고 ID. 값이 있으면 신고 내역을 열 수 있습니다.", example = "42")
+            @Nullable Long reportId,
+            @Schema(description = "신고 처리 상태. 값이 없으면 미신고입니다.", example = "PENDING_REVIEW")
+            @Nullable Status reportStatus
     ) {
     }
 }
