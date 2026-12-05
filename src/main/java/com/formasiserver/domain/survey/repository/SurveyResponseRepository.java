@@ -49,6 +49,15 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
             """)
     List<SurveyResponse> findExpiredCloseRefunds(@Param("surveyId") long surveyId, @Param("now") Instant now);
 
+    long countBySurvey_IdAndCloseRefundPendingTrueAndExpiresAtLessThanEqual(long surveyId, Instant now);
+
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            update SurveyResponse response set response.closeRefundPending = false
+            where response.survey.id = :surveyId and response.closeRefundPending = true
+            """)
+    void clearCloseRefundsOnReopen(@Param("surveyId") long surveyId);
+
     @Query("""
             select response from SurveyResponse response
             join fetch response.survey

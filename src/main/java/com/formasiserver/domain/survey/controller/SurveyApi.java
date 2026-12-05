@@ -7,6 +7,7 @@ import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
@@ -17,6 +18,8 @@ import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessRespon
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
 import com.formasiserver.global.response.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -48,6 +51,37 @@ public interface SurveyApi {
     @ApiResponse(responseCode = "409", description = "SURVEY_CLOSED. 이미 마감되었거나 목표 인원을 달성했습니다.")
     BaseResponse<SurveyCloseResponse> close(@Parameter(hidden = true) AuthenticatedUser principal,
             @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId);
+
+    @Operation(summary = "목표 인원 추가에 필요한 도움 시간 조회", description = """
+            추가할 인원을 보내면 변경 후 전체 목표와 필요·사용 가능·부족 도움 시간을 계산합니다.
+            조기 마감한 설문은 만료된 슬롯의 반환과 남은 보관 시간을 반영합니다. 조회는 잔액을 변경하지 않습니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "인원 추가 미리보기 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "추가할 인원이 누락됐거나 허용 범위를 벗어났습니다.")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    BaseResponse<SurveyTargetIncreaseQuoteResponse> quoteTargetIncrease(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId,
+            @Parameter(description = "추가할 인원. 1명 이상입니다.", example = "2") int additionalCount);
+
+    @Operation(summary = "내 설문의 목표 인원 추가", description = """
+            `additionalCount`를 기존 목표 인원에 더하고 필요한 도움 시간을 예치합니다.
+            목표 달성 또는 조기 마감 설문은 다시 모집합니다.
+            미리보기의 `currentStatus`, `currentTargetCount`, `requiredMinutes`를 각각
+            `expectedStatus`, `expectedTargetCount`, `expectedRequiredMinutes`로 보냅니다.
+            모집 상태, 기존 목표 인원 또는 필요 시간이 바뀌면 미리보기를 다시 조회해야 합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "인원 추가 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "잘못된 요청 또는 INVALID_SURVEY_TARGET_COUNT")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "INSUFFICIENT_HELP_TIME 또는 SURVEY_RECRUITMENT_CHANGED")
+    BaseResponse<SurveyTargetIncreaseResponse> increaseTarget(@Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId,
+            SurveyTargetIncreaseRequest request);
 
     @Operation(summary = "내가 응답한 설문 목록 조회", description = """
             설문당 본인의 응답 한 건을 반환합니다. 확정 응답, 유효한 슬롯, 최신 이력 순으로 우선합니다.

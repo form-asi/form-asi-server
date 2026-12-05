@@ -11,6 +11,7 @@ import com.formasiserver.domain.helptime.repository.TimeTransactionRepository;
 import com.formasiserver.domain.helptime.repository.TimeTransferRepository;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
+import com.formasiserver.domain.survey.entity.SurveyStatus;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import java.time.Instant;
@@ -68,16 +69,15 @@ public class HelpTimeService {
                 .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
         int bonus = reserve.spendSurveyReserve(minutes);
         int regular = minutes - bonus;
-        boolean restoreBonus = bonus > 0 && signupBonusRepository.findByUser_UserId(ownerId)
-                .map(grant -> grant.isUsableAt(now))
-                .orElse(false);
+        boolean restoreBonus = bonus > 0 && isBonusUsable(ownerId, now);
         int returnedBonus = restoreBonus ? bonus : 0;
+        var ownerAccount = timeAccountRepository.findForUpdateByUser_UserId(ownerId);
 
         TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forSurveyCloseRefund(survey.getId(), responseId));
         List<TimeTransaction> entries = new ArrayList<>();
         entries.add(TimeTransaction.of(reserve, transfer, -regular, -bonus));
         if (regular + returnedBonus > 0) {
-            TimeAccount owner = timeAccountRepository.findForUpdateByUser_UserId(ownerId)
+            TimeAccount owner = ownerAccount
                     .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
             owner.earnSurveyMinutes(regular);
             owner.restoreBonusMinutes(returnedBonus);
@@ -99,24 +99,77 @@ public class HelpTimeService {
         UUID userId = survey.getUser().getUserId();
         TimeAccount userAccount = timeAccountRepository.findForUpdateByUser_UserId(userId)
                 .orElseThrow(() -> insufficientHelpTimeForRegistration(requiredMinutes, 0));
-        Instant now = Instant.now();
-        boolean bonusActive = signupBonusRepository.findByUser_UserId(userId)
-                .map(bonus -> bonus.isUsableAt(now))
-                .orElse(false);
+        boolean bonusActive = isBonusUsable(userId, Instant.now());
 
-        TimeAccount reserve = userAccount.tryReserveForSurvey(survey, requiredMinutes, bonusActive)
+        int reservedBonus = userAccount.tryReserveSurveyMinutes(requiredMinutes, bonusActive)
                 .orElseThrow(() -> insufficientHelpTimeForRegistration(
                         requiredMinutes, userAccount.getAvailableMinutes(bonusActive)));
-        timeAccountRepository.save(reserve);
-        TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forSurveyRegistration(survey.getId()));
-
-        int regular = reserve.getBalance();
-        int bonus = reserve.getBonusBalance();
-        timeTransactionRepository.saveAll(List.of(
-                TimeTransaction.of(userAccount, transfer, -regular, -bonus),
-                TimeTransaction.of(reserve, transfer, regular, bonus)
-        ));
+        recordSurveyReservation(userAccount, TimeAccount.forSurvey(survey), requiredMinutes, reservedBonus,
+                TimeTransfer.forSurveyRegistration(survey.getId()));
         return userAccount.getBalanceMinutes();
+    }
+
+    public TargetIncreaseFunding quoteTargetIncrease(Survey survey, int fundingMinutes, int expiredRefundMinutes,
+            Instant now) {
+        UUID ownerId = survey.getUser().getUserId();
+        boolean bonusActive = isBonusUsable(ownerId, now);
+        long availableMinutes = timeAccountRepository.findByUser_UserId(ownerId)
+                .map(account -> account.getAvailableMinutes(bonusActive))
+                .orElse(0L);
+        if (survey.getStatus() == SurveyStatus.CLOSED) {
+            TimeAccount reserve = timeAccountRepository.findBySurvey_Id(survey.getId())
+                    .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+            if (reserve.getBalanceMinutes() < expiredRefundMinutes) {
+                throw new ApiException(ErrorCode.INTERNAL_SERVER_ERROR);
+            }
+            long remainingReserve = reserve.getBalanceMinutes() - expiredRefundMinutes;
+            int expiredBonus = bonusActive ? 0 : Math.min(expiredRefundMinutes, reserve.getBonusBalance());
+            return new TargetIncreaseFunding(additionalReserveNeeded(fundingMinutes, remainingReserve),
+                    availableMinutes + expiredRefundMinutes - expiredBonus);
+        }
+        return new TargetIncreaseFunding(fundingMinutes, availableMinutes);
+    }
+
+    public long reserveForSurveyTargetIncrease(Survey survey, int fundingMinutes, int expectedRequiredMinutes, Instant now) {
+        UUID ownerId = survey.getUser().getUserId();
+        TimeAccount reserve = timeAccountRepository.findForUpdateBySurvey_Id(survey.getId())
+                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+        int requiredMinutes = survey.getStatus() == SurveyStatus.CLOSED
+                ? additionalReserveNeeded(fundingMinutes, reserve.getBalanceMinutes()) : fundingMinutes;
+        if (requiredMinutes != expectedRequiredMinutes) {
+            throw new ApiException(ErrorCode.SURVEY_RECRUITMENT_CHANGED);
+        }
+        TimeAccount owner = timeAccountRepository.findForUpdateByUser_UserId(ownerId)
+                .orElseThrow(() -> insufficientHelpTimeForTargetIncrease(requiredMinutes, 0));
+        boolean bonusActive = isBonusUsable(ownerId, now);
+        int reservedBonus = owner.tryReserveSurveyMinutes(requiredMinutes, bonusActive)
+                .orElseThrow(() -> insufficientHelpTimeForTargetIncrease(requiredMinutes, owner.getAvailableMinutes(bonusActive)));
+        if (requiredMinutes > 0) {
+            recordSurveyReservation(owner, reserve, requiredMinutes, reservedBonus,
+                    TimeTransfer.forSurveyTargetIncrease(survey.getId()));
+        }
+        return owner.getBalanceMinutes();
+    }
+
+    private static int additionalReserveNeeded(int fundingMinutes, long currentReserveMinutes) {
+        return Math.toIntExact(Math.max(0, fundingMinutes - currentReserveMinutes));
+    }
+
+    private boolean isBonusUsable(UUID ownerId, Instant now) {
+        return signupBonusRepository.findByUser_UserId(ownerId).map(bonus -> bonus.isUsableAt(now)).orElse(false);
+    }
+
+    private void recordSurveyReservation(TimeAccount userAccount, TimeAccount reserve, int requiredMinutes, int reservedBonus,
+            TimeTransfer reservation) {
+        int regular = requiredMinutes - reservedBonus;
+        reserve.earnSurveyMinutes(regular);
+        reserve.restoreBonusMinutes(reservedBonus);
+        timeAccountRepository.save(reserve);
+        TimeTransfer transfer = timeTransferRepository.save(reservation);
+        timeTransactionRepository.saveAll(List.of(
+                TimeTransaction.of(userAccount, transfer, -regular, -reservedBonus),
+                TimeTransaction.of(reserve, transfer, regular, reservedBonus)
+        ));
     }
 
     private static ApiException insufficientHelpTimeForRegistration(int requiredMinutes, long availableMinutes) {
@@ -124,5 +177,15 @@ public class HelpTimeService {
                 ? "도움 시간이 마이너스인 동안은 설문을 올릴 수 없어요."
                 : "%d분이 모자라요. 응답 수나 소요 시간을 줄여주세요.".formatted(requiredMinutes - availableMinutes);
         return ApiException.withMessage(ErrorCode.INSUFFICIENT_HELP_TIME, message);
+    }
+
+    private static ApiException insufficientHelpTimeForTargetIncrease(int requiredMinutes, long availableMinutes) {
+        String message = availableMinutes < 0
+                ? "도움 시간이 마이너스인 동안은 인원을 추가할 수 없어요."
+                : "%d분이 모자라요. 추가할 인원을 줄이거나 도움 시간을 더 모아주세요.".formatted(requiredMinutes - availableMinutes);
+        return ApiException.withMessage(ErrorCode.INSUFFICIENT_HELP_TIME, message);
+    }
+
+    public record TargetIncreaseFunding(int requiredMinutes, long availableMinutes) {
     }
 }

@@ -5,6 +5,7 @@ import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
@@ -15,6 +16,8 @@ import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessRespon
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
 import com.formasiserver.domain.survey.service.SurveyService;
 import com.formasiserver.domain.user.entity.UserStatus;
 import com.formasiserver.global.exception.ApiException;
@@ -56,6 +59,21 @@ public class SurveyController implements SurveyApi {
     public BaseResponse<SurveyCloseResponse> close(@AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable("surveyId") long surveyId) {
         return BaseResponse.success(surveyService.closeEarly(principal.userId(), surveyId));
+    }
+
+    @Override
+    @GetMapping("/{surveyId}/target-increases")
+    public BaseResponse<SurveyTargetIncreaseQuoteResponse> quoteTargetIncrease(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId,
+            @RequestParam("additionalCount") int additionalCount) {
+        return BaseResponse.success(surveyService.quoteTargetIncrease(principal.userId(), surveyId, additionalCount));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/target-increases")
+    public BaseResponse<SurveyTargetIncreaseResponse> increaseTarget(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId, @Valid @RequestBody SurveyTargetIncreaseRequest request) {
+        return BaseResponse.success(surveyService.increaseTarget(principal.userId(), surveyId, request));
     }
 
     @Override

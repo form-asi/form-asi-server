@@ -36,6 +36,13 @@ public class TimeTransfer extends BaseTimeEntity {
         return transfer;
     }
 
+    public static TimeTransfer forSurveyTargetIncrease(long surveyId) {
+        TimeTransfer transfer = new TimeTransfer();
+        transfer.type = "SURVEY_TARGET_INCREASED";
+        transfer.surveyId = surveyId;
+        return transfer;
+    }
+
     public static TimeTransfer forSurveyResponse(long surveyId, long responseId) {
         TimeTransfer transfer = new TimeTransfer();
         transfer.type = "SURVEY_RESPONSE_CONFIRMED";

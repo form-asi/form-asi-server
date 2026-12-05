@@ -1,9 +1,11 @@
 package com.formasiserver.domain.survey.service;
 
 import com.formasiserver.domain.helptime.service.HelpTimeService;
+import com.formasiserver.domain.helptime.service.HelpTimeService.TargetIncreaseFunding;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse.Status;
@@ -21,6 +23,8 @@ import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadRespon
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse.RejectionReason;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyPurpose;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
@@ -143,11 +147,78 @@ public class SurveyService {
         if (survey == null) {
             return;
         }
+        settleExpiredCloseRefunds(survey, Instant.now());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SurveyTargetIncreaseQuoteResponse quoteTargetIncrease(UUID userId, long surveyId, int additionalCount) {
+        requireActiveUser(userId);
+        Survey survey = surveyRepository.findByIdAndUser_UserId(surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        int targetCount = calculateIncreasedTarget(survey, additionalCount);
         Instant now = Instant.now();
-        for (SurveyResponse response : responseRepository.findExpiredCloseRefunds(surveyId, now)) {
+        SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
+        int expiredRefundMinutes = survey.getStatus() == SurveyStatus.CLOSED
+                ? Math.toIntExact(survey.getPayMinutes()
+                        * responseRepository.countBySurvey_IdAndCloseRefundPendingTrueAndExpiresAtLessThanEqual(surveyId, now))
+                : 0;
+        TargetIncreaseFunding funding = helpTimeService.quoteTargetIncrease(survey,
+                targetIncreaseFundingMinutes(survey, seats, targetCount), expiredRefundMinutes, now);
+        return new SurveyTargetIncreaseQuoteResponse(surveyId, targetCount, seats.status(), survey.getTargetCount(),
+                funding.requiredMinutes(), funding.availableMinutes(),
+                Math.max(0, funding.requiredMinutes() - funding.availableMinutes()));
+    }
+
+    @Transactional
+    public SurveyTargetIncreaseResponse increaseTarget(UUID userId, long surveyId, SurveyTargetIncreaseRequest request) {
+        requireActiveUser(userId);
+        Survey survey = surveyRepository.findForUpdateByIdAndUser_UserId(surveyId, userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        Instant now = Instant.now();
+        SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
+        if (seats.status() != request.expectedStatus() || survey.getTargetCount() != request.expectedTargetCount()) {
+            throw new ApiException(ErrorCode.SURVEY_RECRUITMENT_CHANGED);
+        }
+        int targetCount = calculateIncreasedTarget(survey, request.additionalCount());
+        boolean reopeningEarlyClosed = survey.getStatus() == SurveyStatus.CLOSED;
+        if (reopeningEarlyClosed) {
+            settleExpiredCloseRefunds(survey, now);
+        }
+        long balanceAfter = helpTimeService.reserveForSurveyTargetIncrease(survey,
+                targetIncreaseFundingMinutes(survey, seats, targetCount), request.expectedRequiredMinutes(), now);
+        if (reopeningEarlyClosed) {
+            responseRepository.clearCloseRefundsOnReopen(surveyId);
+        }
+        survey.increaseTarget(targetCount);
+        Recruitment recruitment = new Recruitment(targetCount, seats.confirmed(), seats.inProgress(),
+                targetCount - seats.confirmed() - seats.inProgress());
+        return new SurveyTargetIncreaseResponse(surveyId, survey.getStatus(), recruitment,
+                request.expectedRequiredMinutes(), balanceAfter);
+    }
+
+    private void settleExpiredCloseRefunds(Survey survey, Instant now) {
+        for (SurveyResponse response : responseRepository.findExpiredCloseRefunds(survey.getId(), now)) {
             helpTimeService.refundSurveyReserve(survey, response.getId(), survey.getPayMinutes(), now);
             response.settleCloseRefund();
         }
+    }
+
+    private static int calculateIncreasedTarget(Survey survey, int additionalCount) {
+        if (additionalCount <= 0) {
+            throw new ApiException(ErrorCode.INVALID_SURVEY_TARGET_COUNT);
+        }
+        long targetCount = (long) survey.getTargetCount() + additionalCount;
+        if (targetCount > Integer.MAX_VALUE
+                || targetCount * Math.max(survey.getDurationMinutes(), survey.getPayMinutes()) > Integer.MAX_VALUE) {
+            throw ApiException.withMessage(ErrorCode.INVALID_SURVEY_TARGET_COUNT,
+                    "목표 인원에 필요한 도움 시간이 처리할 수 있는 범위를 넘었어요.");
+        }
+        return (int) targetCount;
+    }
+
+    private static int targetIncreaseFundingMinutes(Survey survey, SurveyRecruitment seats, int targetCount) {
+        long fundedCount = survey.getStatus() == SurveyStatus.CLOSED ? seats.confirmed() : survey.getTargetCount();
+        return Math.toIntExact((targetCount - fundedCount) * survey.getPayMinutes());
     }
 
     @Transactional

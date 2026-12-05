@@ -83,6 +83,12 @@ public class Survey extends BaseTimeEntity {
         this.closedAt = now;
     }
 
+    public void increaseTarget(int targetCount) {
+        this.targetCount = targetCount;
+        this.status = SurveyStatus.OPEN;
+        this.closedAt = null;
+    }
+
     @Builder
     private Survey(User user, String title, String externalUrl, int targetCount, int durationMinutes,
             String targetDescription, String rewardDescription, String introduction, Integer minAge, Integer maxAge) {

@@ -10,6 +10,7 @@ public record HelpTimeTransactionResponse(
         @Schema(description = """
                 도움 시간이 변경된 사유 코드입니다.
                 - `SURVEY_REGISTERED` 설문 등록 차감
+                - `SURVEY_TARGET_INCREASED` 목표 인원 추가 차감
                 - `SURVEY_RESPONSE_CONFIRMED` 응답 인증 확정 적립
                 - `SURVEY_CLOSE_REFUND` 조기 마감 시 빈자리 도움 시간 반환
                 - `SURVEY_SLOT_EXPIRED_REFUND` 조기 마감 후 슬롯 만료로 도움 시간 반환

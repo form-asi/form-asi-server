@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.formasiserver.domain.auth.jwt.JwtProvider;
 import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
+import com.formasiserver.domain.survey.entity.SurveyStatus;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
 import com.formasiserver.domain.survey.service.SurveyCloseRefundScheduler;
@@ -61,6 +62,7 @@ class SurveyStartTest {
     private static final String RECEIVED = "/api/v1/surveys/{surveyId}/responses";
     private static final String SCREENSHOT = RECEIVED + "/{responseId}/screenshot";
     private static final String CLOSE = "/api/v1/surveys/{surveyId}/close";
+    private static final String TARGET_INCREASES = "/api/v1/surveys/{surveyId}/target-increases";
     private static final String OBJECT_KEY = "screenshot-key";
 
     @Autowired
@@ -567,6 +569,152 @@ class SurveyStartTest {
     }
 
     @Test
+    void increasesAnOpenSurveyOnceAndRecordsTheCharge() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID other = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        reserve(surveyId, 10, 0);
+        createOwnerAccount(owner);
+        jdbcTemplate.update("UPDATE time_account SET balance = 20 WHERE user_id = ?", owner);
+
+        quoteTarget(surveyId, other, 2).andExpect(status().isNotFound());
+        increaseTarget(surveyId, other, 2, SurveyStatus.OPEN, 2, 10).andExpect(status().isNotFound());
+        quoteTarget(surveyId, owner, 0).andExpect(status().isBadRequest());
+        quoteTarget(surveyId, owner, Integer.MAX_VALUE).andExpect(status().isBadRequest());
+        increaseTarget(surveyId, owner, 0, SurveyStatus.OPEN, 2, 0).andExpect(status().isBadRequest());
+        increaseTarget(surveyId, owner, Integer.MAX_VALUE, SurveyStatus.OPEN, 2, 0).andExpect(status().isBadRequest());
+        quoteTarget(surveyId, owner, 2).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentStatus").value("OPEN"))
+                .andExpect(jsonPath("$.data.currentTargetCount").value(2))
+                .andExpect(jsonPath("$.data.targetCount").value(4))
+                .andExpect(jsonPath("$.data.requiredMinutes").value(10))
+                .andExpect(jsonPath("$.data.availableMinutes").value(20))
+                .andExpect(jsonPath("$.data.shortageMinutes").value(0));
+        increaseTarget(surveyId, owner, 2, SurveyStatus.OPEN, 2, 10).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("OPEN"))
+                .andExpect(jsonPath("$.data.recruitment.targetCount").value(4))
+                .andExpect(jsonPath("$.data.chargedMinutes").value(10))
+                .andExpect(jsonPath("$.data.balanceAfter").value(10));
+        increaseTarget(surveyId, owner, 2, SurveyStatus.OPEN, 2, 10).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SURVEY_RECRUITMENT_CHANGED"));
+        assertThat(transferCount(surveyId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE survey_id = ?",
+                Integer.class, surveyId)).isEqualTo(20);
+        mvc.perform(get("/api/v1/users/me/help-time").param("filter", "SPENT")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(owner).value()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].reason").value("SURVEY_TARGET_INCREASED"))
+                .andExpect(jsonPath("$.data.items[0].changeMinutes").value(-10));
+    }
+
+    @Test
+    void reopensAGoalReachedSurveyForOnlyTheNewSeats() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 1, 5);
+        reserve(surveyId, 5, 0);
+        createOwnerAccount(owner);
+        jdbcTemplate.update("UPDATE time_account SET balance = 10 WHERE user_id = ?", owner);
+        submit(surveyId, startSlot(surveyId, participant), participant).andExpect(status().isOk());
+
+        quoteTarget(surveyId, owner, 1).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentStatus").value("GOAL_REACHED"))
+                .andExpect(jsonPath("$.data.currentTargetCount").value(1))
+                .andExpect(jsonPath("$.data.requiredMinutes").value(5));
+        increaseTarget(surveyId, owner, 1, SurveyStatus.GOAL_REACHED, 1, 5).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recruitment.confirmedCount").value(1))
+                .andExpect(jsonPath("$.data.recruitment.remainingCount").value(1));
+        assertThat(jdbcTemplate.queryForMap("SELECT status, closed_at FROM survey WHERE id = ?", surveyId))
+                .containsEntry("status", "OPEN").containsEntry("closed_at", null);
+        start(surveyId, member("ACTIVE")).andExpect(status().isOk());
+    }
+
+    @Test
+    void appliesOpenSurveyCertificationRulesAfterReopeningAndRejectsOutdatedQuotes() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID expired = member("ACTIVE");
+        UUID active = member("ACTIVE");
+        UUID paid = member("ACTIVE");
+        UUID rejected = member("ACTIVE");
+        long surveyId = survey(owner, 4, 5);
+        reserve(surveyId, 20, 0);
+        createOwnerAccount(owner);
+        jdbcTemplate.update("UPDATE time_account SET balance = 15 WHERE user_id = ?", owner);
+        submit(surveyId, startSlot(surveyId, paid), paid).andExpect(status().isOk());
+        long expiredSlot = startSlot(surveyId, expired);
+        long activeSlot = startSlot(surveyId, active);
+        long rejectedSlot = startSlot(surveyId, rejected);
+        expire(rejectedSlot);
+
+        close(surveyId, owner).andExpect(status().isOk());
+        submit(surveyId, rejectedSlot, rejected).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"));
+        increaseTarget(surveyId, owner, 1, SurveyStatus.OPEN, 4, 10).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SURVEY_RECRUITMENT_CHANGED"));
+        quoteTarget(surveyId, owner, 1).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentStatus").value("CLOSED"))
+                .andExpect(jsonPath("$.data.currentTargetCount").value(4))
+                .andExpect(jsonPath("$.data.requiredMinutes").value(10));
+        expire(expiredSlot);
+        increaseTarget(surveyId, owner, 1, SurveyStatus.CLOSED, 4, 10).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SURVEY_RECRUITMENT_CHANGED"));
+        assertThat(transferCount(surveyId)).isEqualTo(2);
+
+        quoteTarget(surveyId, owner, 1).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.requiredMinutes").value(15))
+                .andExpect(jsonPath("$.data.availableMinutes").value(25));
+        increaseTarget(surveyId, owner, 1, SurveyStatus.CLOSED, 4, 15).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recruitment.inProgressCount").value(1))
+                .andExpect(jsonPath("$.data.recruitment.remainingCount").value(3))
+                .andExpect(jsonPath("$.data.chargedMinutes").value(15))
+                .andExpect(jsonPath("$.data.balanceAfter").value(10));
+        assertThat(transferCount(surveyId)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT response_id FROM time_transfer WHERE survey_id = ? AND type = 'SURVEY_SLOT_EXPIRED_REFUND'
+                """, Long.class, surveyId)).containsExactly(expiredSlot);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE survey_id = ?",
+                Integer.class, surveyId)).isEqualTo(20);
+        submit(surveyId, expiredSlot, expired).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.data.paidMinutes").value(5));
+        submit(surveyId, rejectedSlot, rejected).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"));
+        start(surveyId, active).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.responseId").value(activeSlot));
+        expire(activeSlot);
+        closeRefundScheduler.settleExpiredSlots();
+        assertThat(transferCount(surveyId)).isEqualTo(5);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE survey_id = ?",
+                Integer.class, surveyId)).isEqualTo(15);
+    }
+
+    @Test
+    void leavesTheSurveyClosedAndRollsBackExpiredRefundsWhenTheOwnerCannotIncrease() throws Exception {
+        UUID owner = member("ACTIVE");
+        long surveyId = survey(owner, 1, 5);
+        reserve(surveyId, 5, 0);
+        createOwnerAccount(owner);
+        long slot = startSlot(surveyId, member("ACTIVE"));
+        close(surveyId, owner).andExpect(status().isOk());
+        expire(slot);
+
+        quoteTarget(surveyId, owner, 1).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.requiredMinutes").value(10))
+                .andExpect(jsonPath("$.data.availableMinutes").value(5))
+                .andExpect(jsonPath("$.data.shortageMinutes").value(5));
+        increaseTarget(surveyId, owner, 1, SurveyStatus.CLOSED, 1, 10).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("INSUFFICIENT_HELP_TIME"))
+                .andExpect(jsonPath("$.error.message").value("5분이 모자라요. 추가할 인원을 줄이거나 도움 시간을 더 모아주세요."));
+        assertThat(jdbcTemplate.queryForMap("SELECT status, target_count FROM survey WHERE id = ?", surveyId))
+                .containsEntry("status", "CLOSED").containsEntry("target_count", 1);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?",
+                Integer.class, owner)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT close_refund_pending FROM survey_response WHERE id = ?",
+                Boolean.class, slot)).isTrue();
+        assertThat(transferCount(surveyId)).isZero();
+    }
+
+    @Test
     void closesAndPaysAnInTimeSubmissionWhenBothRequestsRunTogether() throws Exception {
         UUID owner = member("ACTIVE");
         UUID participant = member("ACTIVE");
@@ -792,6 +940,20 @@ class SurveyStartTest {
     private ResultActions close(long surveyId, UUID userId) throws Exception {
         return mvc.perform(post(CLOSE, surveyId)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value()));
+    }
+
+    private ResultActions quoteTarget(long surveyId, UUID owner, int additionalCount) throws Exception {
+        return mvc.perform(get(TARGET_INCREASES, surveyId).param("additionalCount", Integer.toString(additionalCount))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(owner).value()));
+    }
+
+    private ResultActions increaseTarget(long surveyId, UUID owner, int additionalCount, SurveyStatus expectedStatus,
+            int expectedTargetCount, int requiredMinutes) throws Exception {
+        return mvc.perform(post(TARGET_INCREASES, surveyId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(owner).value())
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"additionalCount":%d,"expectedStatus":"%s","expectedTargetCount":%d,"expectedRequiredMinutes":%d}
+                        """.formatted(additionalCount, expectedStatus.name(), expectedTargetCount, requiredMinutes)));
     }
 
     private ResultActions received(long surveyId, UUID owner) throws Exception {
