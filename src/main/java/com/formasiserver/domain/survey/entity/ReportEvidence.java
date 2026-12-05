@@ -11,6 +11,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import lombok.AccessLevel;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 @Entity
@@ -27,6 +28,7 @@ public class ReportEvidence extends BaseTimeEntity {
     private Report report;
 
     @Column(name = "object_key", nullable = false, length = 120)
+    @Getter
     private String objectKey;
 
     ReportEvidence(Report report, String objectKey) {

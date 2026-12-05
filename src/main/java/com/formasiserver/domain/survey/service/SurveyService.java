@@ -12,6 +12,8 @@ import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse.Status;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse.ReceivedResponse;
+import com.formasiserver.domain.survey.dto.response.ReportDetailResponse;
+import com.formasiserver.domain.survey.dto.response.ReportDetailResponse.EvidenceImage;
 import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
@@ -240,8 +242,10 @@ public class SurveyService {
         Instant now = Instant.now();
         Instant lastViewedResponseSubmittedAt = survey.getLastViewedResponseSubmittedAt();
         SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
+        Map<Long, Report> reports = reportRepository.findAllBySurveyResponse_Survey_Id(surveyId).stream()
+                .collect(Collectors.toMap(report -> report.getSurveyResponse().getId(), Function.identity()));
         List<ReceivedResponse> responses = responseRepository.findReceivedResponses(surveyId).stream()
-                .map(response -> toReceivedResponse(response, lastViewedResponseSubmittedAt))
+                .map(response -> toReceivedResponse(response, lastViewedResponseSubmittedAt, reports.get(response.getId()), now))
                 .toList();
         if (!responses.isEmpty()) {
             surveyRepository.advanceViewedResponse(surveyId, responses.getFirst().submittedAt());
@@ -293,20 +297,33 @@ public class SurveyService {
         return new ReportSubmitResponse(report.getId(), report.getStatus());
     }
 
+    @Transactional(readOnly = true)
+    public ReportDetailResponse getReportDetail(UUID userId, long surveyId, long responseId) {
+        SurveyResponse response = requireOwnedConfirmedResponse(userId, surveyId, responseId);
+        Report report = reportRepository.findBySurveyResponse_Id(responseId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        List<EvidenceImage> evidenceImages = report.getEvidence().stream()
+                .map(evidence -> screenshotStorage.presignView(evidence.getObjectKey(), SCREENSHOT_READ_TTL))
+                .map(signed -> new EvidenceImage(signed.url(), signed.expiresAt()))
+                .toList();
+        return new ReportDetailResponse(report.getId(), report.getStatus(), report.getCreatedAt(),
+                surveyId, response.getSurvey().getTitle(), responseId, responseNickname(response.getUser()),
+                response.getSubmittedAt(), report.getReason(), report.getReasonOther(), report.getDetails(), evidenceImages);
+    }
+
     private SurveyResponse requireReportableResponse(UUID userId, long surveyId, long responseId) {
         SurveyResponse response = requireOwnedConfirmedResponse(userId, surveyId, responseId);
         if (reportRepository.existsBySurveyResponse_Id(responseId)) {
             throw new ApiException(ErrorCode.RESPONSE_ALREADY_REPORTED);
         }
-        requireReportWindow(response);
+        if (!isWithinReportWindow(response.getSubmittedAt(), Instant.now())) {
+            throw new ApiException(ErrorCode.REPORT_WINDOW_EXPIRED);
+        }
         return response;
     }
 
-    private static void requireReportWindow(SurveyResponse response) {
-        Instant submittedAt = response.getSubmittedAt();
-        if (submittedAt == null || !Instant.now().isBefore(submittedAt.plus(REPORT_WINDOW))) {
-            throw new ApiException(ErrorCode.REPORT_WINDOW_EXPIRED);
-        }
+    private static boolean isWithinReportWindow(@Nullable Instant submittedAt, Instant now) {
+        return submittedAt != null && now.isBefore(submittedAt.plus(REPORT_WINDOW));
     }
 
     private SurveyResponse requireOwnedConfirmedResponse(UUID userId, long surveyId, long responseId) {
@@ -484,16 +501,22 @@ public class SurveyService {
                 .collect(Collectors.groupingBy(StatusCount::getSurveyId));
     }
 
-    private ReceivedResponse toReceivedResponse(SurveyResponse response, @Nullable Instant lastViewedResponseSubmittedAt) {
-        User respondent = response.getUser();
-        String nickname = respondent.getStatus() == UserStatus.WITHDRAWN
-                ? "탈퇴한 사용자" : Objects.requireNonNullElse(respondent.getNickname(), "사용자");
+    private ReceivedResponse toReceivedResponse(SurveyResponse response, @Nullable Instant lastViewedResponseSubmittedAt,
+            @Nullable Report report, Instant now) {
         Instant submittedAt = response.getSubmittedAt();
         boolean newResponse = lastViewedResponseSubmittedAt == null || submittedAt.isAfter(lastViewedResponseSubmittedAt);
         Duration ttl = screenshotReadTtl(response);
         SignedRead preview = ttl.isZero() ? null : screenshotStorage.presignView(response.getScreenshotKey(), ttl);
-        return new ReceivedResponse(response.getId(), nickname, submittedAt, response.getPerceivedDuration(),
-                newResponse, preview == null ? null : preview.url(), preview == null ? null : preview.expiresAt());
+        boolean canReport = report == null && isWithinReportWindow(submittedAt, now);
+        return new ReceivedResponse(response.getId(), responseNickname(response.getUser()), submittedAt,
+                response.getPerceivedDuration(), newResponse, preview == null ? null : preview.url(),
+                preview == null ? null : preview.expiresAt(), canReport, report == null ? null : report.getId(),
+                report == null ? null : report.getStatus());
+    }
+
+    private static String responseNickname(User respondent) {
+        return respondent.getStatus() == UserStatus.WITHDRAWN
+                ? "탈퇴한 사용자" : Objects.requireNonNullElse(respondent.getNickname(), "사용자");
     }
 
     private static Duration screenshotReadTtl(SurveyResponse response) {

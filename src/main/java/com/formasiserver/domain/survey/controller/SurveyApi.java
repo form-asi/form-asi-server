@@ -12,6 +12,7 @@ import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.ReportDetailResponse;
 import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
@@ -52,6 +53,16 @@ public interface SurveyApi {
     @ApiResponse(responseCode = "409", description = "이미 신고했거나 신고 기한이 지났습니다.")
     BaseResponse<ReportSubmitResponse> submitReport(@Parameter(hidden = true) AuthenticatedUser principal,
             long surveyId, long responseId, ReportSubmitRequest request);
+
+    @Operation(summary = "받은 응답의 신고 내역 조회",
+            description = """
+                    설문 등록자가 자신이 접수한 신고의 사유, 처리 상태, 첨부한 증거 이미지를 조회합니다.
+                    신고 기한이 지나도 내역을 열 수 있습니다. 증거 이미지 조회 URL은 발급 후 5분간 유효합니다.
+                    """)
+    @ApiResponse(responseCode = "200", description = "신고 내역 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", description = "본인 설문의 응답이나 신고 내역을 찾을 수 없습니다.")
+    ResponseEntity<BaseResponse<ReportDetailResponse>> reportDetail(
+            @Parameter(hidden = true) AuthenticatedUser principal, long surveyId, long responseId);
 
     @Operation(summary = "내가 등록한 설문 목록 조회", description = "본인이 등록한 설문과 모집 현황을 등록일 최신순으로 반환합니다.")
     @ApiResponse(responseCode = "200", description = "등록한 설문 목록 조회 성공", useReturnTypeSchema = true)
@@ -127,6 +138,7 @@ public interface SurveyApi {
             이전 목록에서 확인한 최신 응답보다 나중에 제출된 응답은 `newResponse`가 true입니다.
             첫 조회에서는 모든 응답이 신규입니다. 목록에 포함된 최신 응답의 제출 시각을 확인 기준으로 저장합니다.
             `screenshotUrl`은 응답 카드의 인증 이미지 미리보기에 쓸 수 있고 최대 5분간 유효합니다.
+            `reportId`가 있으면 신고 내역을 열 수 있고, `canReport`가 true이면 새 신고를 접수할 수 있습니다.
             """)
     @ApiResponse(responseCode = "200", description = "모집 현황과 받은 응답", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")

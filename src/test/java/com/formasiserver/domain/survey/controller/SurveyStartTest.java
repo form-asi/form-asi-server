@@ -25,6 +25,7 @@ import com.formasiserver.domain.survey.service.SurveyCloseRefundScheduler;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import com.jayway.jsonpath.JsonPath;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -226,6 +227,77 @@ class SurveyStartTest {
     }
 
     @Test
+    void showsTheReportInReceivedResponsesAndLetsOnlyTheOwnerOpenItAfterTheDeadline() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        long otherSurveyId = survey(owner, 2, 5);
+        reserve(surveyId, 10, 0);
+        long responseId = startSlot(surveyId, participant);
+        jdbcTemplate.update("UPDATE users SET nickname = '참여자' WHERE user_id = ?", participant);
+        submit(surveyId, responseId, participant).andExpect(status().isOk());
+        when(screenshotStorage.presignView(eq(OBJECT_KEY), any()))
+                .thenReturn(new SignedRead("https://example.com/preview", Instant.now().plusSeconds(300)));
+
+        received(surveyId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.responses[0].canReport").value(true))
+                .andExpect(jsonPath("$.data.responses[0].reportId").value(Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.responses[0].reportStatus").value(Matchers.nullValue()));
+        reportDetail(surveyId, responseId, owner).andExpect(status().isNotFound());
+
+        MvcResult submitted = submitReport(surveyId, responseId, owner, REPORT_BODY)
+                .andExpect(status().isCreated()).andReturn();
+        long reportId = JsonPath.<Number>read(submitted.getResponse().getContentAsString(), "$.data.reportId").longValue();
+        received(surveyId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.responses[0].canReport").value(false))
+                .andExpect(jsonPath("$.data.responses[0].reportId").value(reportId))
+                .andExpect(jsonPath("$.data.responses[0].reportStatus").value("PENDING_REVIEW"));
+
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = now() - interval '8 days' WHERE id = ?",
+                responseId);
+        Instant evidenceUrlExpiresAt = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.SECONDS);
+        Duration evidenceUrlTtl = Duration.ofMinutes(5);
+        when(screenshotStorage.presignView("evidence-1", evidenceUrlTtl))
+                .thenReturn(new SignedRead("https://example.com/report/photo-one", evidenceUrlExpiresAt));
+        when(screenshotStorage.presignView("evidence-2", evidenceUrlTtl))
+                .thenReturn(new SignedRead("https://example.com/report/photo-two", evidenceUrlExpiresAt));
+        reportDetail(surveyId, responseId, owner).andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.data.reportId").value(reportId))
+                .andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"))
+                .andExpect(jsonPath("$.data.reportedAt").isString())
+                .andExpect(jsonPath("$.data.surveyId").value(surveyId))
+                .andExpect(jsonPath("$.data.surveyTitle").value("업무 도구 조사"))
+                .andExpect(jsonPath("$.data.responseId").value(responseId))
+                .andExpect(jsonPath("$.data.nickname").value("참여자"))
+                .andExpect(jsonPath("$.data.submittedAt").isString())
+                .andExpect(jsonPath("$.data.reason").value("OTHER"))
+                .andExpect(jsonPath("$.data.reasonOther").value("직접 입력한 사유"))
+                .andExpect(jsonPath("$.data.details").value("상세 설명"))
+                .andExpect(jsonPath("$.data.evidenceKeys").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.data.evidenceImages.length()").value(2))
+                .andExpect(jsonPath("$.data.evidenceImages[0].url").value("https://example.com/report/photo-one"))
+                .andExpect(jsonPath("$.data.evidenceImages[0].expiresAt").value(evidenceUrlExpiresAt.toString()))
+                .andExpect(jsonPath("$.data.evidenceImages[0].objectKey").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.data.evidenceImages[1].url").value("https://example.com/report/photo-two"));
+        reportDetail(surveyId, responseId, participant).andExpect(status().isNotFound());
+        reportDetail(otherSurveyId, responseId, owner).andExpect(status().isNotFound());
+        verify(screenshotStorage).presignView("evidence-1", evidenceUrlTtl);
+        verify(screenshotStorage).presignView("evidence-2", evidenceUrlTtl);
+    }
+
+    @Test
+    void swaggerDocumentsTheReportStatusesAndTheirDisplayLabels() throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.schemas.ReportStatus.enum", Matchers.containsInAnyOrder(
+                        "PENDING_REVIEW", "RECLAIMED", "REJECTED", "CANCELED")))
+                .andExpect(jsonPath("$.components.schemas.ReportStatus.description", Matchers.allOf(
+                        Matchers.containsString("확인 대기"), Matchers.containsString("반환 완료"),
+                        Matchers.containsString("회수"), Matchers.containsString("반려"),
+                        Matchers.containsString("신고 취소"))));
+    }
+
+    @Test
     void reopensAValidSlotWithoutExtendingItAndCanStartAgainAfterExpiry() throws Exception {
         long surveyId = survey(member("ACTIVE"), 1, 1);
         UUID participant = member("ACTIVE");
@@ -287,7 +359,9 @@ class SurveyStartTest {
                 .andExpect(jsonPath("$.data.responses[0].responseId").value(oldSlot))
                 .andExpect(jsonPath("$.data.responses[0].nickname").value("탈퇴한 사용자"))
                 .andExpect(jsonPath("$.data.responses[0].newResponse").value(true))
-                .andExpect(jsonPath("$.data.responses[0].screenshotUrl").value(Matchers.nullValue()));
+                .andExpect(jsonPath("$.data.responses[0].screenshotUrl").value(Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.responses[0].canReport").value(false))
+                .andExpect(jsonPath("$.data.responses[0].reportId").value(Matchers.nullValue()));
         verifyNoInteractions(screenshotStorage);
 
         submit(surveyId, pendingSlot, participant).andExpect(status().isOk())
@@ -1026,6 +1100,11 @@ class SurveyStartTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));
+    }
+
+    private ResultActions reportDetail(long surveyId, long responseId, UUID userId) throws Exception {
+        return mvc.perform(get(REPORT, surveyId, responseId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value()));
     }
 
     private long startSlot(long surveyId, UUID userId) throws Exception {
