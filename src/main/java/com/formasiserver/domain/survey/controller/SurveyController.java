@@ -2,6 +2,7 @@ package com.formasiserver.domain.survey.controller;
 
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
+import com.formasiserver.domain.survey.dto.request.ReportSubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
@@ -9,6 +10,7 @@ import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
@@ -100,6 +102,24 @@ public class SurveyController implements SurveyApi {
             @PathVariable("responseId") long responseId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(BaseResponse.success(
                 surveyService.getReceivedResponseScreenshot(principal.userId(), surveyId, responseId)));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/responses/{responseId}/report/uploads")
+    public BaseResponse<SurveyScreenshotUploadResponse> createReportEvidenceUpload(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId,
+            @PathVariable("responseId") long responseId, @Valid @RequestBody SurveyScreenshotUploadRequest request) {
+        return BaseResponse.success(surveyService.createReportEvidenceUpload(
+                principal.userId(), surveyId, responseId, request.contentType()));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/responses/{responseId}/report")
+    @ResponseStatus(HttpStatus.CREATED)
+    public BaseResponse<ReportSubmitResponse> submitReport(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId, @PathVariable("responseId") long responseId,
+            @Valid @RequestBody ReportSubmitRequest request) {
+        return BaseResponse.success(surveyService.submitReport(principal.userId(), surveyId, responseId, request));
     }
 
     @Override

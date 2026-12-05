@@ -4,6 +4,7 @@ import static com.formasiserver.global.config.SwaggerConfig.BEARER_AUTH;
 
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
+import com.formasiserver.domain.survey.dto.request.ReportSubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
@@ -11,6 +12,7 @@ import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
 import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
 import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
@@ -32,6 +34,24 @@ import org.springframework.http.ResponseEntity;
 @Tag(name = "Survey", description = "설문 등록, 조회, 참여 및 인증")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface SurveyApi {
+
+    @Operation(summary = "신고 증거 이미지 업로드 URL 발급",
+            description = "확정 응답 제출 후 7일 이내에 신고 증거 이미지 한 장을 업로드할 URL을 발급합니다.")
+    @ApiResponse(responseCode = "200", description = "업로드 URL 발급 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "404", description = "본인 설문의 확정 응답을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "이미 신고했거나 신고 기한이 지났습니다.")
+    BaseResponse<SurveyScreenshotUploadResponse> createReportEvidenceUpload(
+            @Parameter(hidden = true) AuthenticatedUser principal, long surveyId, long responseId,
+            SurveyScreenshotUploadRequest request);
+
+    @Operation(summary = "받은 응답 신고 접수",
+            description = "사유와 업로드를 마친 증거 이미지 키를 제출하면 확인 대기 상태로 접수합니다.")
+    @ApiResponse(responseCode = "201", description = "신고 접수 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "신고 사유 또는 증거 이미지가 올바르지 않습니다.")
+    @ApiResponse(responseCode = "404", description = "본인 설문의 확정 응답을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "이미 신고했거나 신고 기한이 지났습니다.")
+    BaseResponse<ReportSubmitResponse> submitReport(@Parameter(hidden = true) AuthenticatedUser principal,
+            long surveyId, long responseId, ReportSubmitRequest request);
 
     @Operation(summary = "내가 등록한 설문 목록 조회", description = "본인이 등록한 설문과 모집 현황을 등록일 최신순으로 반환합니다.")
     @ApiResponse(responseCode = "200", description = "등록한 설문 목록 조회 성공", useReturnTypeSchema = true)

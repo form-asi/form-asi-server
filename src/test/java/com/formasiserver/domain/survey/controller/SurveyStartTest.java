@@ -3,6 +3,7 @@ package com.formasiserver.domain.survey.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -61,9 +62,14 @@ class SurveyStartTest {
     private static final String SUBMIT = "/api/v1/surveys/{surveyId}/responses/{responseId}/submit";
     private static final String RECEIVED = "/api/v1/surveys/{surveyId}/responses";
     private static final String SCREENSHOT = RECEIVED + "/{responseId}/screenshot";
+    private static final String REPORT = RECEIVED + "/{responseId}/report";
+    private static final String REPORT_UPLOAD = REPORT + "/uploads";
     private static final String CLOSE = "/api/v1/surveys/{surveyId}/close";
     private static final String TARGET_INCREASES = "/api/v1/surveys/{surveyId}/target-increases";
     private static final String OBJECT_KEY = "screenshot-key";
+    private static final String REPORT_BODY = """
+            {"reason":"OTHER","reasonOther":"직접 입력한 사유","details":"상세 설명","evidenceKeys":["evidence-1","evidence-2"]}
+            """;
 
     @Autowired
     private MockMvc mvc;
@@ -100,6 +106,13 @@ class SurveyStartTest {
                     """, surveyId);
             jdbcTemplate.update("DELETE FROM time_transfer WHERE survey_id = ?", surveyId);
             jdbcTemplate.update("DELETE FROM time_account WHERE survey_id = ?", surveyId);
+            jdbcTemplate.update("""
+                    DELETE FROM report_evidence WHERE report_id IN (
+                        SELECT r.id FROM report r JOIN survey_response s ON s.id = r.survey_response_id
+                        WHERE s.survey_id = ?)
+                    """, surveyId);
+            jdbcTemplate.update("DELETE FROM report WHERE survey_response_id IN "
+                    + "(SELECT id FROM survey_response WHERE survey_id = ?)", surveyId);
             jdbcTemplate.update("DELETE FROM survey_response WHERE survey_id = ?", surveyId);
             jdbcTemplate.update("DELETE FROM survey_target_condition WHERE survey_id = ?", surveyId);
             jdbcTemplate.update("DELETE FROM survey WHERE id = ?", surveyId);
@@ -110,6 +123,106 @@ class SurveyStartTest {
             jdbcTemplate.update("DELETE FROM user_profile WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM users WHERE user_id = ?", userId);
         }
+    }
+
+    @Test
+    void ownerUploadsReportEvidenceAndSubmitsWithoutMovingHelpTime() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        reserve(surveyId, 10, 0);
+        long responseId = startSlot(surveyId, participant);
+        submit(surveyId, responseId, participant).andExpect(status().isOk());
+        long transfers = transferCount(surveyId);
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = now() - interval '7 days' + interval '1 minute' "
+                + "WHERE id = ?", responseId);
+        when(screenshotStorage.presignReportEvidenceUpload(surveyId, responseId, "image/png"))
+                .thenReturn(new SurveyScreenshotUploadResponse("https://example.com/upload", "evidence-1",
+                        Map.of(), Instant.now().plusSeconds(300)));
+
+        reportUpload(surveyId, responseId, participant).andExpect(status().isNotFound());
+        submitReport(surveyId, responseId, participant, REPORT_BODY).andExpect(status().isNotFound());
+        reportUpload(surveyId, responseId, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.objectKey").value("evidence-1"));
+        submitReport(surveyId, responseId, owner, REPORT_BODY).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.reportId").isNumber())
+                .andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
+        submitReport(surveyId, responseId, owner, REPORT_BODY).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("RESPONSE_ALREADY_REPORTED"));
+        reportUpload(surveyId, responseId, owner).andExpect(status().isConflict());
+
+        assertThat(jdbcTemplate.queryForMap("SELECT reason, reason_other, details, status, processed_by FROM report "
+                + "WHERE survey_response_id = ?", responseId)).containsAllEntriesOf(Map.of(
+                        "reason", "OTHER", "reason_other", "직접 입력한 사유", "details", "상세 설명",
+                        "status", "PENDING_REVIEW")).containsEntry("processed_by", null);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT e.object_key FROM report_evidence e JOIN report r ON r.id = e.report_id
+                WHERE r.survey_response_id = ?
+                """, String.class, responseId)).containsExactlyInAnyOrder("evidence-1", "evidence-2");
+        assertThat(transferCount(surveyId)).isEqualTo(transfers);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?",
+                Integer.class, participant)).isEqualTo(5);
+    }
+
+    @Test
+    void rejectsUnconfirmedAndExpiredResponsesAndInvalidReportEvidence() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        long responseId = startSlot(surveyId, participant);
+        reportUpload(surveyId, responseId, owner).andExpect(status().isNotFound());
+        reserve(surveyId, 10, 0);
+        submit(surveyId, responseId, participant).andExpect(status().isOk());
+
+        submitReport(surveyId, responseId, owner, """
+                {"reason":"NO_ANSWER","evidenceKeys":[]}
+                """).andExpect(status().isBadRequest());
+        submitReport(surveyId, responseId, owner, """
+                {"reason":"OTHER","reasonOther":"  ","evidenceKeys":["evidence-1"]}
+                """).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("REPORT_REASON_OTHER_REQUIRED"));
+        doThrow(new ApiException(ErrorCode.INVALID_SCREENSHOT)).when(screenshotStorage)
+                .validateReportEvidence(surveyId, responseId, "evidence-2");
+        submitReport(surveyId, responseId, owner, REPORT_BODY).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_SCREENSHOT"));
+
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = now() - interval '7 days' WHERE id = ?",
+                responseId);
+        reportUpload(surveyId, responseId, owner).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("REPORT_WINDOW_EXPIRED"));
+        submitReport(surveyId, responseId, owner, REPORT_BODY).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("REPORT_WINDOW_EXPIRED"));
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM report WHERE survey_response_id = ?",
+                Long.class, responseId)).isZero();
+    }
+
+    @Test
+    void simultaneousReportsKeepOnlyOneReportAndItsEvidence() throws Exception {
+        UUID owner = member("ACTIVE");
+        UUID participant = member("ACTIVE");
+        long surveyId = survey(owner, 2, 5);
+        reserve(surveyId, 10, 0);
+        long responseId = startSlot(surveyId, participant);
+        submit(surveyId, responseId, participant).andExpect(status().isOk());
+        CyclicBarrier validationBarrier = new CyclicBarrier(2);
+        doAnswer(invocation -> {
+            validationBarrier.await(5, TimeUnit.SECONDS);
+            return null;
+        }).when(screenshotStorage).validateReportEvidence(surveyId, responseId, "evidence-2");
+
+        var results = runTogether(() -> submitReport(surveyId, responseId, owner, REPORT_BODY).andReturn(),
+                () -> submitReport(surveyId, responseId, owner, REPORT_BODY).andReturn());
+
+        assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(201, 409);
+        var conflict = results.stream().filter(result -> result.getResponse().getStatus() == 409).findFirst().orElseThrow();
+        assertThat(JsonPath.<String>read(conflict.getResponse().getContentAsString(), "$.error.code"))
+                .isEqualTo("RESPONSE_ALREADY_REPORTED");
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM report WHERE survey_response_id = ?",
+                Long.class, responseId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM report_evidence e JOIN report r ON r.id = e.report_id
+                WHERE r.survey_response_id = ?
+                """, Long.class, responseId)).isEqualTo(2);
     }
 
     @Test
@@ -897,6 +1010,22 @@ class SurveyStartTest {
                 .content("""
                         {"objectKey":"%s", "perceivedDuration":"ABOUT_THE_SAME"}
                         """.formatted(OBJECT_KEY)));
+    }
+
+    private ResultActions reportUpload(long surveyId, long responseId, UUID userId) throws Exception {
+        return mvc.perform(post(REPORT_UPLOAD, surveyId, responseId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"contentType":"image/png","sizeBytes":100}
+                        """));
+    }
+
+    private ResultActions submitReport(long surveyId, long responseId, UUID userId, String body) throws Exception {
+        return mvc.perform(post(REPORT, surveyId, responseId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body));
     }
 
     private long startSlot(long surveyId, UUID userId) throws Exception {
