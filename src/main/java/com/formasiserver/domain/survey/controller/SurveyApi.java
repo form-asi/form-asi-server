@@ -3,24 +3,133 @@ package com.formasiserver.domain.survey.controller;
 import static com.formasiserver.global.config.SwaggerConfig.BEARER_AUTH;
 
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
+import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
+import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
+import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
+import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
 import com.formasiserver.global.response.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.List;
+import org.springframework.http.ResponseEntity;
 
 @Tag(name = "Survey", description = "설문 등록, 조회, 참여 및 인증")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface SurveyApi {
+
+    @Operation(summary = "내가 등록한 설문 목록 조회", description = "본인이 등록한 설문과 모집 현황을 등록일 최신순으로 반환합니다.")
+    @ApiResponse(responseCode = "200", description = "등록한 설문 목록 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    BaseResponse<List<MyRegisteredSurveyResponse>> myRegisteredSurveys(
+            @Parameter(hidden = true) AuthenticatedUser principal);
+
+    @Operation(summary = "내 설문 조기 마감", description = """
+            모집을 종료하고 빈자리 몫의 시간은 즉시 반환합니다. 이미 시작한 유효 슬롯은 만료 전까지 제출할 수 있습니다.
+            마감 후 제출 없이 만료된 슬롯의 시간은 자동 반환됩니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "설문 조기 마감 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "SURVEY_CLOSED. 이미 마감되었거나 목표 인원을 달성했습니다.")
+    BaseResponse<SurveyCloseResponse> close(@Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId);
+
+    @Operation(summary = "목표 인원 추가에 필요한 도움 시간 조회", description = """
+            추가할 인원을 보내면 변경 후 전체 목표와 필요·사용 가능·부족 도움 시간을 계산합니다.
+            조기 마감한 설문은 만료된 슬롯의 반환과 남은 보관 시간을 반영합니다. 조회는 잔액을 변경하지 않습니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "인원 추가 미리보기 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "추가할 인원이 누락됐거나 허용 범위를 벗어났습니다.")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    BaseResponse<SurveyTargetIncreaseQuoteResponse> quoteTargetIncrease(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId,
+            @Parameter(description = "추가할 인원. 1명 이상입니다.", example = "2") int additionalCount);
+
+    @Operation(summary = "내 설문의 목표 인원 추가", description = """
+            `additionalCount`를 기존 목표 인원에 더하고 필요한 도움 시간을 예치합니다.
+            목표 달성 또는 조기 마감 설문은 다시 모집합니다.
+            미리보기의 `currentStatus`, `currentTargetCount`, `requiredMinutes`를 각각
+            `expectedStatus`, `expectedTargetCount`, `expectedRequiredMinutes`로 보냅니다.
+            모집 상태, 기존 목표 인원 또는 필요 시간이 바뀌면 미리보기를 다시 조회해야 합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "인원 추가 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "잘못된 요청 또는 INVALID_SURVEY_TARGET_COUNT")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "409", description = "INSUFFICIENT_HELP_TIME 또는 SURVEY_RECRUITMENT_CHANGED")
+    BaseResponse<SurveyTargetIncreaseResponse> increaseTarget(@Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId,
+            SurveyTargetIncreaseRequest request);
+
+    @Operation(summary = "내가 응답한 설문 목록 조회", description = """
+            설문당 본인의 응답 한 건을 반환합니다. 확정 응답, 유효한 슬롯, 최신 이력 순으로 우선합니다.
+            제출한 응답은 제출 시각, 미제출 슬롯은 시작 시각을 기준으로 최신순으로 정렬합니다.
+            모집 중에 빈자리가 있으면 만료된 미제출 슬롯도 `IN_PROGRESS`로 표시합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "응답한 설문 목록 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "올바르지 않은 상태 필터")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    BaseResponse<List<MySurveyResponse>> mySurveyResponses(@Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = """
+                    URL의 `status`에 아래 코드값을 보냅니다.
+
+                    - `ALL` 전체 (기본값)
+                    - `IN_PROGRESS` 진행 중
+                    - `ACCEPTED` 인정
+                    - `NOT_ACCEPTED` 미인정
+                    """, example = "ALL") MySurveyResponseFilter filter);
+
+    @Operation(summary = "내 설문이 받은 응답 조회", description = """
+            설문 등록자가 모집 현황과 확정 응답을 제출 최신순으로 조회합니다.
+            이전 목록에서 확인한 최신 응답보다 나중에 제출된 응답은 `newResponse`가 true입니다.
+            첫 조회에서는 모든 응답이 신규입니다. 목록에 포함된 최신 응답의 제출 시각을 확인 기준으로 저장합니다.
+            `screenshotUrl`은 응답 카드의 인증 이미지 미리보기에 쓸 수 있고 최대 5분간 유효합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "모집 현황과 받은 응답", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    @ApiResponse(responseCode = "404", description = "본인이 등록한 설문을 찾을 수 없습니다.")
+    @ApiResponse(responseCode = "503", description = "SCREENSHOT_STORAGE_UNAVAILABLE")
+    ResponseEntity<BaseResponse<ReceivedSurveyResponsesResponse>> receivedResponses(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId);
+
+    @Operation(summary = "받은 응답의 인증 이미지 조회·저장 URL 발급", description = """
+            설문 등록자에게 확정 응답의 인증 이미지를 표시하거나 다운로드할 GET URL을 발급합니다.
+            URL은 최대 5분간 유효합니다. 제출 후 30일이 지나면 새 URL을 발급하지 않습니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "인증 이미지 조회·저장 URL 발급 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    @ApiResponse(responseCode = "404", description = "확정 응답을 찾을 수 없거나 접근할 수 있는 이미지가 없습니다.")
+    @ApiResponse(responseCode = "503", description = "SCREENSHOT_STORAGE_UNAVAILABLE")
+    ResponseEntity<BaseResponse<SurveyScreenshotAccessResponse>> receivedResponseScreenshot(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "본인이 등록한 설문 ID", example = "17") long surveyId,
+            @Parameter(description = "받은 확정 응답 ID", example = "123") long responseId);
 
     @Operation(summary = "설문 상세 조회", description = """
             설문 정보와 모집 현황, 내 참여 상태를 조회합니다.

@@ -1,0 +1,1 @@
+ALTER TABLE survey_response ADD COLUMN IF NOT EXISTS close_refund_pending BOOLEAN NOT NULL DEFAULT FALSE;

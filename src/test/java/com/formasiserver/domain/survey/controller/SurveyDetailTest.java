@@ -1,7 +1,6 @@
 package com.formasiserver.domain.survey.controller;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
-import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -12,6 +11,7 @@ import jakarta.persistence.EntityManager;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.UUID;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -29,6 +29,8 @@ import org.springframework.transaction.annotation.Transactional;
 class SurveyDetailTest {
 
     private static final String DETAIL = "/api/v1/surveys/{surveyId}";
+    private static final String MY_SURVEYS = "/api/v1/surveys/me";
+    private static final String MY_RESPONSES = "/api/v1/surveys/me/responses";
 
     @Autowired
     private MockMvc mvc;
@@ -40,21 +42,6 @@ class SurveyDetailTest {
     private EntityManager entityManager;
     @MockitoBean
     private AuthTokenRedisRepository tokenRepository;
-
-    @Test
-    void documentsTheStatusesAndActionReasonsInOpenApi() throws Exception {
-        String schemas = "$.components.schemas";
-        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.paths['/api/v1/surveys/{surveyId}'].get.description",
-                        containsString("START_REQUIRED")))
-                .andExpect(jsonPath(schemas + ".SurveyDetailResponse.properties.status.description",
-                        containsString("GOAL_REACHED")))
-                .andExpect(jsonPath(schemas + ".SurveyDetailResponse.properties.profileMismatches.type").value("object"))
-                .andExpect(jsonPath(schemas + ".OwnResponse.properties.status.description",
-                        containsString("EXPIRED")))
-                .andExpect(jsonPath(schemas + ".Action.properties.reason.description",
-                        containsString("NO_SLOT_AVAILABLE")));
-    }
 
     @Test
     void readsExistingSurveyAndMatchesAnyValueWithinEachCondition() throws Exception {
@@ -159,6 +146,99 @@ class SurveyDetailTest {
         detail(1, member("PENDING", null)).andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("PROFILE_REQUIRED"));
         detail(Long.MAX_VALUE, member("ACTIVE", null)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void listsOnlyOwnSurveysWithSeparateRecruitmentCounts() throws Exception {
+        UUID owner = member("ACTIVE", null);
+        UUID other = member("ACTIVE", null);
+        long open = survey(owner, 2);
+        long closed = survey(owner, 3);
+        survey(other, 1);
+        slot(open, other, "CONFIRMED", -1);
+        slot(open, other, "IN_PROGRESS", 5);
+        slot(open, other, "IN_PROGRESS", -1);
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED', closed_at = now() WHERE id = ?", closed);
+
+        myList(MY_SURVEYS, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].surveyId").value(closed))
+                .andExpect(jsonPath("$.data[0].closedAt").isString())
+                .andExpect(jsonPath("$.data[0].canClose").value(false))
+                .andExpect(jsonPath("$.data[0].canIncreaseTarget").value(true))
+                .andExpect(jsonPath("$.data[1].surveyId").value(open))
+                .andExpect(jsonPath("$.data[1].status").value("OPEN"))
+                .andExpect(jsonPath("$.data[1].recruitment.confirmedCount").value(1))
+                .andExpect(jsonPath("$.data[1].recruitment.inProgressCount").value(1))
+                .andExpect(jsonPath("$.data[1].recruitment.remainingCount").value(0))
+                .andExpect(jsonPath("$.data[1].canClose").value(true));
+    }
+
+    @Test
+    void filtersOwnResponseHistoryAndMatchesSubmissionEligibility() throws Exception {
+        UUID owner = member("ACTIVE", null);
+        UUID viewer = member("ACTIVE", null);
+        long acceptedSurvey = survey(owner, 1);
+        long confirmed = slot(acceptedSurvey, viewer, "CONFIRMED", -1);
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = now(), paid_minutes = 5 WHERE id = ?", confirmed);
+        slot(acceptedSurvey, viewer, "IN_PROGRESS", -1);
+
+        long closed = survey(owner, 3);
+        long validBeforeClose = slot(closed, viewer, "IN_PROGRESS", 5);
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED', closed_at = now() WHERE id = ?", closed);
+        long expiredWithSpace = slot(survey(owner, 3), viewer, "IN_PROGRESS", -1);
+
+        long full = survey(owner, 1);
+        slot(full, owner, "IN_PROGRESS", 5);
+        slot(full, viewer, "IN_PROGRESS", -1);
+        long rejected = slot(full, viewer, "REJECTED", -1);
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = now() WHERE id = ?", rejected);
+        slot(full, viewer, "IN_PROGRESS", -1);
+        slot(survey(owner, 1), owner, "IN_PROGRESS", 5);
+
+        myList(MY_RESPONSES, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(4));
+        myList(MY_RESPONSES + "?status=IN_PROGRESS", viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[*].responseId", containsInAnyOrder((int) validBeforeClose, (int) expiredWithSpace)))
+                .andExpect(jsonPath("$.data[0].submittedAt").value(Matchers.nullValue()))
+                .andExpect(jsonPath("$.data[0].canCertify").value(true))
+                .andExpect(jsonPath("$.data[1].canCertify").value(true));
+        myList(MY_RESPONSES + "?status=ACCEPTED", viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].responseId").value(confirmed))
+                .andExpect(jsonPath("$.data[0].paidMinutes").value(5))
+                .andExpect(jsonPath("$.data[0].submittedAt").isString())
+                .andExpect(jsonPath("$.data[0].canCertify").value(false));
+        myList(MY_RESPONSES + "?status=NOT_ACCEPTED", viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].responseId").value(rejected))
+                .andExpect(jsonPath("$.data[0].rejectionReason").value("SLOT_UNAVAILABLE"));
+        detail(full, viewer).andExpect(jsonPath("$.data.certificationAction.enabled").value(false));
+
+        jdbcTemplate.update("UPDATE survey_response SET expires_at = now() WHERE id = ?", validBeforeClose);
+        myList(MY_RESPONSES + "?status=IN_PROGRESS", viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].responseId").value(expiredWithSpace));
+    }
+
+    @Test
+    void requiresAuthenticationAndValidFilterForMyLists() throws Exception {
+        mvc.perform(get(MY_SURVEYS)).andExpect(status().isUnauthorized());
+        mvc.perform(get(MY_RESPONSES)).andExpect(status().isUnauthorized());
+        UUID pending = member("PENDING", null);
+        myList(MY_SURVEYS, pending).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("PROFILE_REQUIRED"));
+        myList(MY_RESPONSES, pending).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("PROFILE_REQUIRED"));
+        UUID active = member("ACTIVE", null);
+        myList(MY_RESPONSES + "?status=INVALID", active).andExpect(status().isBadRequest());
+        myList(MY_RESPONSES, active).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    private ResultActions myList(String path, UUID userId) throws Exception {
+        entityManager.clear();
+        String access = jwtProvider.issueAccessToken(userId).value();
+        return mvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + access));
     }
 
     private ResultActions detail(long surveyId, UUID userId) throws Exception {

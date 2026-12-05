@@ -67,7 +67,13 @@ public interface UserApi {
     @ApiResponse(responseCode = "400", description = "올바르지 않은 필터")
     @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
     BaseResponse<HelpTimeHistoryResponse> myHelpTime(@Parameter(hidden = true) AuthenticatedUser principal,
-            @Parameter(description = "전체, 적립, 차감", example = "ALL") HelpTimeFilter filter);
+            @Parameter(description = """
+                    URL의 `filter`에 아래 코드값을 보냅니다.
+
+                    - `ALL` 전체 (기본값)
+                    - `EARNED` 적립
+                    - `SPENT` 차감
+                    """, example = "ALL") HelpTimeFilter filter);
 
     @Operation(summary = "내 프로필 상세 조회", description = """
             온보딩을 완료한 회원이 현재 저장된 프로필을 확인할 수 있습니다.
@@ -84,6 +90,8 @@ public interface UserApi {
     @Operation(summary = "내 프로필 수정", description = """
             온보딩을 완료한 회원이 닉네임과 프로필을 수정할 수 있습니다.
             필수 항목과 유지할 선택 항목을 함께 보내세요. 생략하거나 `null`로 보낸 선택 항목은 비워집니다.
+            프로필 선택지에서 고른 값은 `GET /api/v1/users/profile-options`에서 받은 `code`로 보냅니다.
+            예를 들어 성별에서 ‘여’를 골랐다면 `gender`에 `FEMALE`을 보냅니다.
             생년월일과 나이는 변경할 수 없습니다.
             """)
     @ApiResponse(responseCode = "200", description = "저장된 프로필", useReturnTypeSchema = true)
@@ -128,6 +136,7 @@ public interface UserApi {
             생년월일을 처음 입력한다면 양력 `YYYY-MM-DD` 형식으로 보내세요.
 
             - 분야는 하나 이상 선택하세요.
+            - 프로필 선택지에서 고른 값은 `GET /api/v1/users/profile-options`에서 받은 `code`로 보냅니다.
             - 직업·분야·가구 구성·결혼 여부에서 `OTHER`를 고르면 해당 기타 입력란도 채워주세요.
             - 반려동물 종류는 예전에 키웠거나 지금 키우고 있을 때 선택할 수 있습니다.
             """)

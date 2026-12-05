@@ -8,23 +8,30 @@ import java.util.List;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 
+@Schema(description = "설문 상세 정보, 모집 현황과 내 참여 상태")
 public record SurveyDetailResponse(
-        long surveyId,
-        String title,
-        Instant createdAt,
-        int durationMinutes,
-        int payMinutes,
+        @Schema(description = "설문 ID", example = "17") long surveyId,
+        @Schema(description = "설문 제목", example = "대학생 금융 서비스 이용 조사") String title,
+        @Schema(description = "설문 등록 시각", example = "2026-12-04T10:00:00Z") Instant createdAt,
+        @Schema(description = "설문 소요 시간(분)", example = "10") int durationMinutes,
+        @Schema(description = "응답 확정 시 지급할 도움 시간(분)", example = "10") int payMinutes,
+        @Schema(description = "최소 만 나이입니다. 제한이 없으면 null입니다.", example = "20")
         @Nullable Integer minAge,
+        @Schema(description = "최대 만 나이입니다. 제한이 없으면 null입니다.", example = "29")
         @Nullable Integer maxAge,
+        @Schema(description = "프로필 항목별 대상 조건", example = "{\"REGION\":[\"SEOUL\"]}")
         Map<String, List<String>> targetConditions,
+        @Schema(description = "등록자가 입력한 구체적인 응답 대상 설명", example = "대학생 중 금융 앱 이용 경험이 있는 분")
         @Nullable String targetDescription,
+        @Schema(description = "등록자가 안내한 추가 보상 설명")
         @Nullable String rewardDescription,
+        @Schema(description = "등록자가 입력한 설문 소개", example = "대학생의 금융 앱 이용 경험을 알아봅니다.")
         @Nullable String introduction,
         @Schema(description = """
                 - `OPEN` 모집 중. 진행 중인 슬롯으로 자리가 잠시 꽉 차도 모집 중으로 표시됩니다.
                 - `GOAL_REACHED` 목표 인원 달성
                 - `CLOSED` 등록자가 조기 마감
-                """) SurveyStatus status,
+                """, example = "OPEN") SurveyStatus status,
         Recruitment recruitment,
         @Schema(description = "내 프로필이 설문 대상 조건에 맞는지 여부")
         boolean profileMatched,
@@ -40,15 +47,15 @@ public record SurveyDetailResponse(
 ) {
 
     public record Recruitment(
-            @Schema(description = "목표 인원") int targetCount,
-            @Schema(description = "인증이 확정된 인원") long confirmedCount,
-            @Schema(description = "유효한 진행 중 슬롯 수") long inProgressCount,
-            @Schema(description = "남은 자리 수. 모집이 끝나면 0입니다.") long remainingCount
+            @Schema(description = "목표 인원", example = "10") int targetCount,
+            @Schema(description = "인증이 확정된 인원", example = "6") long confirmedCount,
+            @Schema(description = "유효한 진행 중 슬롯 수", example = "2") long inProgressCount,
+            @Schema(description = "남은 자리 수. 모집이 끝나면 0입니다.", example = "2") long remainingCount
     ) {
     }
 
     public record OwnResponse(
-            long responseId,
+            @Schema(description = "내 응답 슬롯 ID", example = "123") long responseId,
             @Schema(description = """
                     - `IN_PROGRESS` 응답 자리 확보
                     - `CONFIRMED` 인증 확정

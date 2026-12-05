@@ -9,6 +9,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
+import org.jspecify.annotations.Nullable;
 
 @Entity
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -35,9 +36,24 @@ public class TimeTransfer extends BaseTimeEntity {
         return transfer;
     }
 
+    public static TimeTransfer forSurveyTargetIncrease(long surveyId) {
+        TimeTransfer transfer = new TimeTransfer();
+        transfer.type = "SURVEY_TARGET_INCREASED";
+        transfer.surveyId = surveyId;
+        return transfer;
+    }
+
     public static TimeTransfer forSurveyResponse(long surveyId, long responseId) {
         TimeTransfer transfer = new TimeTransfer();
         transfer.type = "SURVEY_RESPONSE_CONFIRMED";
+        transfer.surveyId = surveyId;
+        transfer.responseId = responseId;
+        return transfer;
+    }
+
+    public static TimeTransfer forSurveyCloseRefund(long surveyId, @Nullable Long responseId) {
+        TimeTransfer transfer = new TimeTransfer();
+        transfer.type = responseId == null ? "SURVEY_CLOSE_REFUND" : "SURVEY_SLOT_EXPIRED_REFUND";
         transfer.surveyId = surveyId;
         transfer.responseId = responseId;
         return transfer;

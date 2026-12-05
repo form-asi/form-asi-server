@@ -70,9 +70,23 @@ public class Survey extends BaseTimeEntity {
     @Column(name = "closed_at")
     private Instant closedAt;
 
+    @Column(name = "responses_viewed_at")
+    private Instant lastViewedResponseSubmittedAt;
+
     public void reachGoal(Instant now) {
         this.status = SurveyStatus.GOAL_REACHED;
         this.closedAt = now;
+    }
+
+    public void closeEarly(Instant now) {
+        this.status = SurveyStatus.CLOSED;
+        this.closedAt = now;
+    }
+
+    public void increaseTarget(int targetCount) {
+        this.targetCount = targetCount;
+        this.status = SurveyStatus.OPEN;
+        this.closedAt = null;
     }
 
     @Builder

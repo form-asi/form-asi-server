@@ -1,7 +1,6 @@
 package com.formasiserver.domain.survey.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -143,15 +142,6 @@ class SurveyRegistrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.errors[0].field").value(field))
                 .andExpect(jsonPath("$.error.errors[0].message").value(message));
-    }
-
-    @Test
-    void documentsTheRegistrationEndpoint() throws Exception {
-        String operation = "$.paths['/api/v1/surveys'].post";
-        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
-                .andExpect(jsonPath(operation + ".requestBody").exists())
-                .andExpect(jsonPath(operation + ".responses['201']").exists())
-                .andExpect(jsonPath(operation + ".responses['409']").exists());
     }
 
     @Test

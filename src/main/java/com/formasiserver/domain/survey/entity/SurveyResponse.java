@@ -64,6 +64,9 @@ public class SurveyResponse extends BaseTimeEntity {
     @Column(name = "actual_duration_seconds")
     private Long actualDurationSeconds;
 
+    @Column(name = "close_refund_pending", nullable = false)
+    private boolean closeRefundPending;
+
     public static SurveyResponse start(Survey survey, User user, Instant now) {
         SurveyResponse response = new SurveyResponse();
         response.survey = survey;
@@ -86,6 +89,13 @@ public class SurveyResponse extends BaseTimeEntity {
         this.perceivedDuration = perceivedDuration;
         this.paidMinutes = accepted ? survey.getPayMinutes() : 0;
         this.actualDurationSeconds = Math.max(0, Duration.between(startedAt, now).toSeconds());
+        if (accepted) {
+            this.closeRefundPending = false;
+        }
+    }
+
+    public void settleCloseRefund() {
+        this.closeRefundPending = false;
     }
 
     public void release() {

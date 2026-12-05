@@ -14,6 +14,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
+import java.util.OptionalInt;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -52,6 +53,13 @@ public class TimeAccount extends BaseTimeEntity {
         return account;
     }
 
+    public static TimeAccount forSurvey(Survey survey) {
+        TimeAccount account = new TimeAccount();
+        account.ownerType = "SURVEY";
+        account.survey = survey;
+        return account;
+    }
+
     public long getBalanceMinutes() {
         return (long) balance + bonusBalance;
     }
@@ -70,23 +78,28 @@ public class TimeAccount extends BaseTimeEntity {
         balance = Math.addExact(balance, minutes);
     }
 
-    public TimeAccount reserveForSurvey(Survey survey, int requiredMinutes, boolean bonusActive) {
-        int usableBonusBalance = bonusActive ? bonusBalance : Math.min(0, bonusBalance);
-        long availableMinutes = (long) balance + usableBonusBalance;
-        if (availableMinutes < requiredMinutes) {
-            throw ApiException.insufficientHelpTime(requiredMinutes, availableMinutes);
+    public void restoreBonusMinutes(int minutes) {
+        bonusBalance = Math.addExact(bonusBalance, minutes);
+    }
+
+    public long getAvailableMinutes(boolean bonusActive) {
+        return (long) balance + usableBonusBalance(bonusActive);
+    }
+
+    public OptionalInt tryReserveSurveyMinutes(int requiredMinutes, boolean bonusActive) {
+        if (getAvailableMinutes(bonusActive) < requiredMinutes) {
+            return OptionalInt.empty();
         }
 
-        int reservedBonus = Math.min(requiredMinutes, Math.max(0, usableBonusBalance));
+        int reservedBonus = Math.min(requiredMinutes, Math.max(0, usableBonusBalance(bonusActive)));
         int reservedRegular = requiredMinutes - reservedBonus;
         balance -= reservedRegular;
         bonusBalance -= reservedBonus;
 
-        TimeAccount reserve = new TimeAccount();
-        reserve.ownerType = "SURVEY";
-        reserve.survey = survey;
-        reserve.balance = reservedRegular;
-        reserve.bonusBalance = reservedBonus;
-        return reserve;
+        return OptionalInt.of(reservedBonus);
+    }
+
+    private int usableBonusBalance(boolean bonusActive) {
+        return bonusActive ? bonusBalance : Math.min(0, bonusBalance);
     }
 }

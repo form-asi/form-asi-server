@@ -1,25 +1,41 @@
 package com.formasiserver.domain.survey.controller;
 
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
+import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
+import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
+import com.formasiserver.domain.survey.dto.response.MySurveyResponse;
+import com.formasiserver.domain.survey.dto.response.ReceivedSurveyResponsesResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
 import com.formasiserver.domain.survey.service.SurveyService;
+import com.formasiserver.domain.user.entity.UserStatus;
+import com.formasiserver.global.exception.ApiException;
+import com.formasiserver.global.exception.ErrorCode;
 import com.formasiserver.global.response.BaseResponse;
 import jakarta.validation.Valid;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -29,6 +45,62 @@ import org.springframework.web.bind.annotation.RestController;
 public class SurveyController implements SurveyApi {
 
     private final SurveyService surveyService;
+
+    @Override
+    @GetMapping("/me")
+    public BaseResponse<List<MyRegisteredSurveyResponse>> myRegisteredSurveys(
+            @AuthenticationPrincipal AuthenticatedUser principal) {
+        requireCompletedOnboarding(principal);
+        return BaseResponse.success(surveyService.findRegisteredSurveys(principal.userId()));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/close")
+    public BaseResponse<SurveyCloseResponse> close(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId) {
+        return BaseResponse.success(surveyService.closeEarly(principal.userId(), surveyId));
+    }
+
+    @Override
+    @GetMapping("/{surveyId}/target-increases")
+    public BaseResponse<SurveyTargetIncreaseQuoteResponse> quoteTargetIncrease(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId,
+            @RequestParam("additionalCount") int additionalCount) {
+        return BaseResponse.success(surveyService.quoteTargetIncrease(principal.userId(), surveyId, additionalCount));
+    }
+
+    @Override
+    @PostMapping("/{surveyId}/target-increases")
+    public BaseResponse<SurveyTargetIncreaseResponse> increaseTarget(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId, @Valid @RequestBody SurveyTargetIncreaseRequest request) {
+        return BaseResponse.success(surveyService.increaseTarget(principal.userId(), surveyId, request));
+    }
+
+    @Override
+    @GetMapping("/me/responses")
+    public BaseResponse<List<MySurveyResponse>> mySurveyResponses(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam(name = "status", defaultValue = "ALL") MySurveyResponseFilter filter) {
+        requireCompletedOnboarding(principal);
+        return BaseResponse.success(surveyService.findSurveyResponses(principal.userId(), filter));
+    }
+
+    @Override
+    @GetMapping("/{surveyId}/responses")
+    public ResponseEntity<BaseResponse<ReceivedSurveyResponsesResponse>> receivedResponses(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(surveyService.findReceivedResponses(principal.userId(), surveyId)));
+    }
+
+    @Override
+    @GetMapping("/{surveyId}/responses/{responseId}/screenshot")
+    public ResponseEntity<BaseResponse<SurveyScreenshotAccessResponse>> receivedResponseScreenshot(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId,
+            @PathVariable("responseId") long responseId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(BaseResponse.success(
+                surveyService.getReceivedResponseScreenshot(principal.userId(), surveyId, responseId)));
+    }
 
     @Override
     @GetMapping("/{surveyId}")
@@ -67,5 +139,11 @@ public class SurveyController implements SurveyApi {
     public BaseResponse<SurveyCreateResponse> register(@AuthenticationPrincipal AuthenticatedUser principal,
             @Valid @RequestBody SurveyCreateRequest request) {
         return BaseResponse.success(surveyService.register(principal.userId(), request));
+    }
+
+    private static void requireCompletedOnboarding(AuthenticatedUser principal) {
+        if (principal.status() == UserStatus.PENDING) {
+            throw new ApiException(ErrorCode.PROFILE_REQUIRED);
+        }
     }
 }
