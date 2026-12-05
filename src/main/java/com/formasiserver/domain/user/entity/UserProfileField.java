@@ -38,8 +38,8 @@ public class UserProfileField extends BaseTimeEntity {
     @Column(name = "field", nullable = false, length = 40)
     private Field code;
 
-    @Column(name = "field_etc", length = 20)
-    private @Nullable String customText;
+    @Column(name = "field_etc", nullable = true, length = 20)
+    private String customText;
 
     public static UserProfileField of(User user, Field code, @Nullable String customText) {
         UserProfileField field = new UserProfileField();

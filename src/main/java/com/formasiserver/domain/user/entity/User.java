@@ -15,7 +15,6 @@ import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-import org.jspecify.annotations.Nullable;
 
 @Getter
 @Entity
@@ -31,8 +30,8 @@ public class User extends BaseTimeEntity {
     @Column(name = "kakao_id", nullable = false, length = 100, updatable = false)
     private String kakaoId;
 
-    @Column(name = "birth_date")
-    private @Nullable LocalDate birthDate;
+    @Column(name = "birth_date", nullable = true)
+    private LocalDate birthDate;
 
     @Column(name = "nickname", length = 10)
     private String nickname;
