@@ -4,6 +4,8 @@ import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.ReportSubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreDuration;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreSort;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
@@ -57,9 +59,13 @@ public class SurveyController implements SurveyApi {
     public BaseResponse<CursorSliceResponse<SurveyExploreItemResponse>> explore(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @RequestParam(name = "cursor", required = false) @Nullable String cursor,
-            @RequestParam(name = "size", defaultValue = "20") int size) {
+            @RequestParam(name = "size", defaultValue = "20") int size,
+            @RequestParam(name = "duration", defaultValue = "ALL") SurveyExploreDuration duration,
+            @RequestParam(name = "sort", defaultValue = "NEWEST") SurveyExploreSort sort,
+            @RequestParam(name = "excludeParticipated", defaultValue = "false") boolean excludeParticipated) {
         requireCompletedOnboarding(principal);
-        return BaseResponse.success(surveyService.explore(cursor, size));
+        return BaseResponse.success(surveyService.explore(principal.userId(), cursor, size, duration, sort,
+                excludeParticipated));
     }
 
     @Override

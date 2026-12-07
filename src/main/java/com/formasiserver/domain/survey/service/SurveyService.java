@@ -5,6 +5,9 @@ import com.formasiserver.domain.helptime.service.HelpTimeService.TargetIncreaseF
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.ReportSubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreCursor;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreDuration;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreSort;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
@@ -101,20 +104,21 @@ public class SurveyService {
     private final ReportRepository reportRepository;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public CursorSliceResponse<SurveyExploreItemResponse> explore(@Nullable String cursor, int size) {
+    public CursorSliceResponse<SurveyExploreItemResponse> explore(UUID userId, @Nullable String cursor, int size,
+            SurveyExploreDuration duration, SurveyExploreSort sort, boolean excludeParticipated) {
         if (size < 1 || size > 50) {
             throw new ApiException(ErrorCode.INVALID_REQUEST);
         }
-        SurveyExploreCursor position = cursor == null ? null : SurveyExploreCursor.decode(cursor);
+        SurveyExploreCursor position = cursor == null ? null : SurveyExploreCursor.decode(cursor, sort);
         Instant now = Instant.now();
         List<Survey> surveys = surveyRepository.findOpenSurveys(
-                position == null ? null : position.createdAt(), position == null ? 0 : position.surveyId(), size + 1);
+                position, size + 1, duration, sort, excludeParticipated ? userId : null);
         boolean hasNext = surveys.size() > size;
         List<Survey> page = hasNext ? surveys.subList(0, size) : surveys;
         String nextCursor = null;
         if (hasNext) {
             Survey last = page.getLast();
-            nextCursor = new SurveyExploreCursor(last.getCreatedAt(), last.getId()).encode();
+            nextCursor = new SurveyExploreCursor(last.getCreatedAt(), last.getId(), last.getDurationMinutes()).encode(sort);
         }
         List<Long> surveyIds = page.stream().map(Survey::getId).toList();
         Map<Long, List<StatusCount>> counts = recruitmentCounts(surveyIds, now);
@@ -130,7 +134,7 @@ public class SurveyService {
                     StringUtils.hasText(survey.getRewardDescription()));
         }).toList();
         return new CursorSliceResponse<>(content, new CursorSliceResponse.PageInfo(size, content.size(), nextCursor, hasNext),
-                new CursorSliceResponse.Sort(true, SurveyExploreCursor.NEWEST, "DESC"));
+                new CursorSliceResponse.Sort(true, sort.name(), sort.isAscending() ? "ASC" : "DESC"));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

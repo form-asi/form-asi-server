@@ -12,6 +12,7 @@ import com.jayway.jsonpath.JsonPath;
 import jakarta.persistence.EntityManager;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
@@ -104,6 +105,70 @@ class SurveyDetailTest {
                 .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
         myList(EXPLORE + "?cursor=broken", active).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+        for (String invalid : List.of("duration=UNKNOWN", "sort=UNKNOWN", "excludeParticipated=UNKNOWN")) {
+            myList(EXPLORE + "?" + invalid, active).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+        }
+    }
+
+    @Test
+    void exploresAllSortsAcrossTimestampAndDurationTies() throws Exception {
+        UUID viewer = member("ACTIVE", null);
+        long olderFive = survey(viewer, 3);
+        long newerFive = survey(viewer, 3);
+        long tiedFive = survey(viewer, 3);
+        long newestThree = survey(viewer, 3);
+        jdbcTemplate.update("UPDATE survey SET created_at = now() - interval '1 day' WHERE id = ?", olderFive);
+        jdbcTemplate.update("UPDATE survey SET duration_minutes = 3 WHERE id = ?", newestThree);
+
+        assertExplorePages(viewer, "sort=NEWEST", "NEWEST", "DESC", newestThree, tiedFive, newerFive, olderFive);
+        assertExplorePages(viewer, "sort=OLDEST", "OLDEST", "ASC", olderFive, newerFive, tiedFive, newestThree);
+        assertExplorePages(viewer, "sort=SHORTEST", "SHORTEST", "ASC", newestThree, tiedFive, newerFive, olderFive);
+        String longestCursor = assertExplorePages(viewer, "sort=LONGEST", "LONGEST", "DESC",
+                tiedFive, newerFive, olderFive, newestThree);
+
+        myList(EXPLORE + "?sort=SHORTEST&cursor=" + longestCursor, viewer)
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void filtersDurationBoundariesAndMyConfirmedResponsesBeforePaging() throws Exception {
+        UUID viewer = member("ACTIVE", null);
+        UUID owner = member("ACTIVE", null);
+        long three = survey(owner, 3);
+        long five = survey(owner, 3);
+        long ten = survey(owner, 3);
+        long fifteen = survey(owner, 3);
+        long sixteen = survey(owner, 3);
+        long rejected = survey(owner, 1);
+        long confirmed = survey(owner, 3);
+        jdbcTemplate.update("UPDATE survey SET duration_minutes = 3 WHERE id = ?", three);
+        jdbcTemplate.update("UPDATE survey SET duration_minutes = 10 WHERE id = ?", ten);
+        jdbcTemplate.update("UPDATE survey SET duration_minutes = 15 WHERE id = ?", fifteen);
+        jdbcTemplate.update("UPDATE survey SET duration_minutes = 16 WHERE id = ?", sixteen);
+        long rejectedSlot = slot(rejected, viewer, "REJECTED", -1);
+        long confirmedSlot = slot(confirmed, viewer, "CONFIRMED", -1);
+        long otherSlot = slot(five, owner, "CONFIRMED", -1);
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = now() WHERE id IN (?, ?, ?)",
+                rejectedSlot, confirmedSlot, otherSlot);
+        slot(five, viewer, "IN_PROGRESS", 5);
+        slot(three, viewer, "EXPIRED", -1);
+
+        assertExplorePages(viewer, "duration=UP_TO_5", "NEWEST", "DESC", confirmed, rejected, five, three);
+        assertExplorePages(viewer, "duration=UP_TO_5&sort=LONGEST&excludeParticipated=true", "LONGEST", "DESC",
+                rejected, five, three);
+        assertExplorePages(viewer, "duration=UP_TO_3", "NEWEST", "DESC", three);
+        assertExplorePages(viewer, "duration=UP_TO_10&excludeParticipated=true", "NEWEST", "DESC",
+                rejected, ten, five, three);
+        assertExplorePages(viewer, "duration=UP_TO_15&excludeParticipated=true", "NEWEST", "DESC",
+                rejected, fifteen, ten, five, three);
+        assertExplorePages(viewer, "duration=AT_LEAST_15", "NEWEST", "DESC", sixteen, fifteen);
+
+        detail(rejected, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.myResponse.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.recruitment.confirmedCount").value(0))
+                .andExpect(jsonPath("$.data.recruitment.remainingCount").value(1))
+                .andExpect(jsonPath("$.data.startAction.enabled").value(true));
     }
 
     @Test
@@ -296,6 +361,33 @@ class SurveyDetailTest {
         UUID active = member("ACTIVE", null);
         myList(MY_RESPONSES + "?status=INVALID", active).andExpect(status().isBadRequest());
         myList(MY_RESPONSES, active).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    private String assertExplorePages(UUID viewer, String params, String sort, String direction, long... surveyIds)
+            throws Exception {
+        String firstCursor = null;
+        String cursor = null;
+        for (int page = 0; page < surveyIds.length; page++) {
+            boolean hasNext = page + 1 < surveyIds.length;
+            String url = EXPLORE + "?size=1&" + params + (cursor == null ? "" : "&cursor=" + cursor);
+            ResultActions result = myList(url, viewer).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.content.length()").value(1))
+                    .andExpect(jsonPath("$.data.content[0].surveyId").value(surveyIds[page]))
+                    .andExpect(jsonPath("$.data.sort.sortCriteria").value(sort))
+                    .andExpect(jsonPath("$.data.sort.sortOrder").value(direction))
+                    .andExpect(jsonPath("$.data.pageInfo.hasNext").value(hasNext));
+            if (hasNext) {
+                result.andExpect(jsonPath("$.data.pageInfo.nextCursor").isString());
+                cursor = JsonPath.read(result.andReturn().getResponse().getContentAsString(),
+                        "$.data.pageInfo.nextCursor");
+                if (page == 0) {
+                    firstCursor = cursor;
+                }
+            } else {
+                result.andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
+            }
+        }
+        return firstCursor;
     }
 
     private ResultActions myList(String path, UUID userId) throws Exception {
