@@ -15,6 +15,7 @@ import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyExploreItemResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
@@ -26,9 +27,11 @@ import com.formasiserver.domain.user.entity.UserStatus;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import com.formasiserver.global.response.BaseResponse;
+import com.formasiserver.global.response.CursorSliceResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -48,6 +51,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class SurveyController implements SurveyApi {
 
     private final SurveyService surveyService;
+
+    @Override
+    @GetMapping
+    public BaseResponse<CursorSliceResponse<SurveyExploreItemResponse>> explore(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam(name = "cursor", required = false) @Nullable String cursor,
+            @RequestParam(name = "size", defaultValue = "20") int size) {
+        requireCompletedOnboarding(principal);
+        return BaseResponse.success(surveyService.explore(cursor, size));
+    }
 
     @Override
     @GetMapping("/me")

@@ -1,12 +1,14 @@
 package com.formasiserver.domain.survey.controller;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.formasiserver.domain.auth.jwt.JwtProvider;
 import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
+import com.jayway.jsonpath.JsonPath;
 import jakarta.persistence.EntityManager;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -28,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 class SurveyDetailTest {
 
+    private static final String EXPLORE = "/api/v1/surveys";
     private static final String DETAIL = "/api/v1/surveys/{surveyId}";
     private static final String MY_SURVEYS = "/api/v1/surveys/me";
     private static final String MY_RESPONSES = "/api/v1/surveys/me/responses";
@@ -42,6 +45,66 @@ class SurveyDetailTest {
     private EntityManager entityManager;
     @MockitoBean
     private AuthTokenRedisRepository tokenRepository;
+
+    @Test
+    void exploresOpenSurveysPastFullCandidatesAndContinuesAfterTheAnchorCloses() throws Exception {
+        UUID viewer = member("ACTIVE", null);
+        UUID other = member("ACTIVE", null);
+        long next = survey(other, 2);
+        long first = survey(viewer, 2);
+        long closed = survey(other, 2);
+        long goalReached = survey(other, 2);
+        long staleGoalOne = survey(other, 1);
+        long staleGoalTwo = survey(other, 1);
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED' WHERE id = ?", closed);
+        jdbcTemplate.update("UPDATE survey SET status = 'GOAL_REACHED' WHERE id = ?", goalReached);
+        slot(staleGoalOne, viewer, "CONFIRMED", -1);
+        slot(staleGoalTwo, viewer, "CONFIRMED", -1);
+        slot(first, other, "CONFIRMED", -1);
+        slot(first, other, "IN_PROGRESS", 5);
+        slot(first, other, "IN_PROGRESS", -1);
+        condition(first, "REGION", "SEOUL");
+        jdbcTemplate.update("UPDATE survey SET reward_description = '상품권' WHERE id = ?", first);
+
+        String body = myList(EXPLORE + "?size=1", viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(first))
+                .andExpect(jsonPath("$.data.content[0].targetConditions.REGION[0]").value("SEOUL"))
+                .andExpect(jsonPath("$.data.content[0].hasReward").value(true))
+                .andExpect(jsonPath("$.data.content[0].recruitment.confirmedCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].recruitment.inProgressCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].recruitment.remainingCount").value(0))
+                .andExpect(jsonPath("$.data.pageInfo.size").value(1))
+                .andExpect(jsonPath("$.data.pageInfo.numberOfElements").value(1))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true))
+                .andExpect(jsonPath("$.data.sort.sorted").value(true))
+                .andExpect(jsonPath("$.data.sort.sortCriteria").value("NEWEST"))
+                .andExpect(jsonPath("$.data.sort.sortOrder").value("DESC"))
+                .andReturn().getResponse().getContentAsString();
+        String cursor = JsonPath.read(body, "$.data.pageInfo.nextCursor");
+
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED' WHERE id = ?", first);
+        myList(EXPLORE + "?size=1&cursor=" + cursor, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(next))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false))
+                .andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
+    }
+
+    @Test
+    void validatesExploreAccessAndPagination() throws Exception {
+        mvc.perform(get(EXPLORE)).andExpect(status().isUnauthorized());
+        myList(EXPLORE, member("PENDING", null)).andExpect(status().isForbidden());
+        UUID active = member("ACTIVE", null);
+        myList(EXPLORE, active).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").isEmpty())
+                .andExpect(jsonPath("$.data.pageInfo.size").value(20))
+                .andExpect(jsonPath("$.data.pageInfo.numberOfElements").value(0))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false));
+        myList(EXPLORE + "?size=51", active).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+        myList(EXPLORE + "?cursor=broken", active).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
 
     @Test
     void readsExistingSurveyAndMatchesAnyValueWithinEachCondition() throws Exception {
