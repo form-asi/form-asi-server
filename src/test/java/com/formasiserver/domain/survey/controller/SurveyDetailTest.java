@@ -92,6 +92,38 @@ class SurveyDetailTest {
     }
 
     @Test
+    void marksCardsOnlyForAuthorsWithConfirmedResponsesToTheViewersSurveys() throws Exception {
+        UUID viewer = member("ACTIVE", null);
+        UUID confirmedAuthor = member("ACTIVE", null);
+        UUID rejectedAuthor = member("ACTIVE", null);
+        UUID otherAuthor = member("ACTIVE", null);
+        long mySurvey = survey(viewer, 3);
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED' WHERE id = ?", mySurvey);
+        long anotherOwnersSurvey = survey(confirmedAuthor, 3);
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED' WHERE id = ?", anotherOwnersSurvey);
+        slot(mySurvey, confirmedAuthor, "CONFIRMED", -1);
+        slot(mySurvey, rejectedAuthor, "REJECTED", -1);
+        slot(mySurvey, otherAuthor, "IN_PROGRESS", 5);
+        slot(anotherOwnersSurvey, otherAuthor, "CONFIRMED", -1);
+
+        long other = survey(otherAuthor, 3);
+        long rejected = survey(rejectedAuthor, 3);
+        long first = survey(confirmedAuthor, 3);
+        long second = survey(confirmedAuthor, 3);
+
+        myList(EXPLORE, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(4))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(second))
+                .andExpect(jsonPath("$.data.content[0].answeredMySurvey").value(true))
+                .andExpect(jsonPath("$.data.content[1].surveyId").value(first))
+                .andExpect(jsonPath("$.data.content[1].answeredMySurvey").value(true))
+                .andExpect(jsonPath("$.data.content[2].surveyId").value(rejected))
+                .andExpect(jsonPath("$.data.content[2].answeredMySurvey").value(false))
+                .andExpect(jsonPath("$.data.content[3].surveyId").value(other))
+                .andExpect(jsonPath("$.data.content[3].answeredMySurvey").value(false));
+    }
+
+    @Test
     void validatesExploreAccessAndPagination() throws Exception {
         mvc.perform(get(EXPLORE)).andExpect(status().isUnauthorized());
         myList(EXPLORE, member("PENDING", null)).andExpect(status().isForbidden());

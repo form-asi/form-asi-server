@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -28,6 +29,17 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
             """)
     List<StatusCount> countRecruitmentForSurveys(@Param("surveyIds") Collection<Long> surveyIds,
             @Param("now") Instant now);
+
+    @Query("""
+            select s.id from Survey s
+            where s.id in :surveyIds and exists (
+                select 1 from SurveyResponse response
+                where response.user = s.user and response.survey.user.userId = :ownerId
+                    and response.status = CONFIRMED
+            )
+            """)
+    Set<Long> findSurveyIdsByAuthorsWhoAnswered(@Param("surveyIds") Collection<Long> surveyIds,
+            @Param("ownerId") UUID ownerId);
 
     @Modifying
     @Query("""

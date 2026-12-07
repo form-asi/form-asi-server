@@ -71,6 +71,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BinaryOperator;
 import java.util.function.Function;
@@ -162,13 +163,15 @@ public class SurveyService {
         String nextCursor = nextPosition == null ? null : nextPosition.encode(sort);
         List<Long> surveyIds = page.stream().map(Survey::getId).toList();
         Map<Long, List<StatusCount>> counts = recruitmentCounts(surveyIds, now);
+        Set<Long> answeredMySurveyIds = surveyIds.isEmpty() ? Set.of()
+                : responseRepository.findSurveyIdsByAuthorsWhoAnswered(surveyIds, userId);
         List<SurveyExploreItemResponse> content = page.stream().map(survey -> {
             SurveyRecruitment seats = SurveyRecruitment.from(survey, counts.getOrDefault(survey.getId(), List.of()));
             return new SurveyExploreItemResponse(survey.getId(), survey.getTitle(), survey.getDurationMinutes(),
                     survey.getPayMinutes(), survey.getMinAge(), survey.getMaxAge(),
                     conditionsBySurvey.get(survey.getId()),
                     survey.getTargetDescription(), seats.toResponse(survey.getTargetCount()),
-                    StringUtils.hasText(survey.getRewardDescription()));
+                    StringUtils.hasText(survey.getRewardDescription()), answeredMySurveyIds.contains(survey.getId()));
         }).toList();
         return new CursorSliceResponse<>(content, new CursorSliceResponse.PageInfo(size, content.size(), nextCursor,
                 nextPosition != null),

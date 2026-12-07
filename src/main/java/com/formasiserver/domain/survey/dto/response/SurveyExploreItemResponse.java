@@ -17,6 +17,8 @@ public record SurveyExploreItemResponse(
         Map<String, List<String>> targetConditions,
         @Nullable String targetDescription,
         Recruitment recruitment,
-        boolean hasReward
+        boolean hasReward,
+        @Schema(description = "설문 등록자가 내 설문에 확정 응답을 남긴 이력이 있는지 여부")
+        boolean answeredMySurvey
 ) {
 }
