@@ -172,6 +172,88 @@ class SurveyDetailTest {
     }
 
     @Test
+    void filtersProfileMismatchesWithOtherExploreFilters() throws Exception {
+        UUID viewer = member("ACTIVE", null);
+        UUID owner = member("ACTIVE", null);
+        long unrestricted = survey(owner, 3);
+        long matches = survey(owner, 3);
+        long regionMismatch = survey(owner, 3);
+        long ageMismatch = survey(owner, 3);
+        long alreadyParticipated = survey(owner, 3);
+        long tooLong = survey(owner, 3);
+        condition(matches, "FIELD", "LAW");
+        condition(matches, "FIELD", "DESIGN");
+        condition(matches, "REGION", "SEOUL");
+        condition(regionMismatch, "FIELD", "DESIGN");
+        condition(regionMismatch, "REGION", "BUSAN");
+        jdbcTemplate.update("INSERT INTO user_profile_fields (user_id, field, created_at, updated_at) "
+                + "VALUES (?, 'DESIGN', now(), now())", viewer);
+        jdbcTemplate.update("UPDATE survey SET min_age = 100 WHERE id = ?", ageMismatch);
+        jdbcTemplate.update("UPDATE survey SET duration_minutes = 10 WHERE id = ?", tooLong);
+        slot(alreadyParticipated, viewer, "CONFIRMED", -1);
+
+        String filters = "duration=UP_TO_5&sort=SHORTEST&excludeParticipated=true";
+        assertExplorePages(viewer, filters, "SHORTEST", "ASC", ageMismatch, regionMismatch, matches, unrestricted);
+        String withProfile = filters + "&excludeProfileMismatch=true";
+        assertExplorePages(viewer, withProfile, "SHORTEST", "ASC", regionMismatch, matches, unrestricted);
+
+        jdbcTemplate.update("UPDATE user_profile SET region = 'SEOUL' WHERE user_id = ?", viewer);
+        assertExplorePages(viewer, withProfile, "SHORTEST", "ASC", matches, unrestricted);
+
+        jdbcTemplate.update("UPDATE user_profile SET region = 'BUSAN' WHERE user_id = ?", viewer);
+        assertExplorePages(viewer, withProfile, "SHORTEST", "ASC", regionMismatch, unrestricted);
+
+        jdbcTemplate.update("UPDATE survey SET min_age = 100 WHERE id = ?", unrestricted);
+        jdbcTemplate.update("UPDATE user_profile SET region = 'DAEGU' WHERE user_id = ?", viewer);
+        myList(EXPLORE + "?size=1&" + withProfile, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").isEmpty())
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false))
+                .andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
+    }
+
+    @Test
+    void continuesProfileSearchAfterAnEmptyOrPartialPageAtTheScanLimit() throws Exception {
+        UUID viewer = member("ACTIVE", null);
+        UUID owner = member("ACTIVE", null);
+        long olderMatch = survey(owner, 3);
+        jdbcTemplate.update("""
+                INSERT INTO survey (user_id, title, external_url, status, target_count, duration_minutes, pay_minutes,
+                    min_age, created_at, updated_at)
+                SELECT ?, '대상 불일치', 'https://example.com/form', 'OPEN', 3, 5, 5, 100, now(), now()
+                FROM generate_series(1, 500)
+                """, owner);
+        String url = EXPLORE + "?size=2&sort=SHORTEST&excludeProfileMismatch=true";
+
+        ResultActions emptyPage = myList(url, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").isEmpty())
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true));
+        String emptyPageCursor = JsonPath.read(emptyPage.andReturn().getResponse().getContentAsString(),
+                "$.data.pageInfo.nextCursor");
+        myList(url + "&cursor=" + emptyPageCursor, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(olderMatch))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false));
+
+        long newerMatch = survey(owner, 3);
+        ResultActions partialPage = myList(url, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(newerMatch))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true));
+        String partialPageCursor = JsonPath.read(partialPage.andReturn().getResponse().getContentAsString(),
+                "$.data.pageInfo.nextCursor");
+        myList(url + "&cursor=" + partialPageCursor, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(olderMatch))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false));
+
+        jdbcTemplate.update("UPDATE survey SET status = 'CLOSED' WHERE id IN (?, ?)", olderMatch, newerMatch);
+        myList(url, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").isEmpty())
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false))
+                .andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
+    }
+
+    @Test
     void readsExistingSurveyAndMatchesAnyValueWithinEachCondition() throws Exception {
         long surveyId = survey(member("ACTIVE", null), 3);
         UUID viewer = member("ACTIVE", null);

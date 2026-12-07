@@ -63,8 +63,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,6 +89,8 @@ import org.springframework.util.StringUtils;
 public class SurveyService {
 
     private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
+    private static final int PROFILE_EXPLORE_BATCH_SIZE = 100;
+    private static final int PROFILE_EXPLORE_MAX_BATCHES = 5;
     private static final int DAILY_HELP_TIME_LIMIT = 200;
     private static final Duration SCREENSHOT_RETENTION = Duration.ofDays(30);
     private static final Duration SCREENSHOT_READ_TTL = Duration.ofMinutes(5);
@@ -105,36 +109,74 @@ public class SurveyService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public CursorSliceResponse<SurveyExploreItemResponse> explore(UUID userId, @Nullable String cursor, int size,
-            SurveyExploreDuration duration, SurveyExploreSort sort, boolean excludeParticipated) {
+            SurveyExploreDuration duration, SurveyExploreSort sort, boolean excludeParticipated,
+            boolean excludeProfileMismatch) {
         if (size < 1 || size > 50) {
             throw new ApiException(ErrorCode.INVALID_REQUEST);
         }
         SurveyExploreCursor position = cursor == null ? null : SurveyExploreCursor.decode(cursor, sort);
         Instant now = Instant.now();
-        List<Survey> surveys = surveyRepository.findOpenSurveys(
-                position, size + 1, duration, sort, excludeParticipated ? userId : null);
-        boolean hasNext = surveys.size() > size;
-        List<Survey> page = hasNext ? surveys.subList(0, size) : surveys;
-        String nextCursor = null;
-        if (hasNext) {
-            Survey last = page.getLast();
-            nextCursor = new SurveyExploreCursor(last.getCreatedAt(), last.getId(), last.getDurationMinutes()).encode(sort);
+        int limit = size + 1;
+        int batchSize = excludeProfileMismatch ? PROFILE_EXPLORE_BATCH_SIZE : limit;
+        int maxBatches = excludeProfileMismatch ? PROFILE_EXPLORE_MAX_BATCHES : 1;
+        UserProfileResponse profile = excludeProfileMismatch ? userService.getMyProfile(userId) : null;
+        List<Survey> surveys = new ArrayList<>(limit);
+        Map<Long, Map<String, List<String>>> conditionsBySurvey = new HashMap<>();
+        boolean moreCandidates = false;
+        for (int batchNumber = 1; batchNumber <= maxBatches && surveys.size() < limit; batchNumber++) {
+            // Peek past the scan limit to distinguish an exhausted list from a bounded page.
+            boolean lastProfileBatch = excludeProfileMismatch && batchNumber == maxBatches;
+            int fetchSize = lastProfileBatch ? batchSize + 1 : batchSize;
+            List<Survey> batch = surveyRepository.findOpenSurveys(
+                    position, fetchSize, duration, sort, excludeParticipated ? userId : null);
+            if (batch.isEmpty()) {
+                break;
+            }
+            if (batch.size() > batchSize) {
+                moreCandidates = true;
+                batch = batch.subList(0, batchSize);
+            }
+            List<Long> batchIds = batch.stream().map(Survey::getId).toList();
+            Map<Long, List<SurveyTargetCondition>> batchConditions = targetConditionRepository.findAllBySurvey_IdIn(batchIds)
+                    .stream().collect(Collectors.groupingBy(condition -> condition.getSurvey().getId()));
+            for (Survey survey : batch) {
+                Map<String, List<String>> conditions = SurveyTargetMatcher.restrictedConditions(
+                        batchConditions.getOrDefault(survey.getId(), List.of()));
+                if (profile == null || SurveyTargetMatcher.findMismatches(survey, conditions, profile).isEmpty()) {
+                    surveys.add(survey);
+                    conditionsBySurvey.put(survey.getId(), conditions);
+                    if (surveys.size() == limit) {
+                        break;
+                    }
+                }
+            }
+            if (batch.size() < batchSize) {
+                break;
+            }
+            position = explorePosition(batch.getLast());
         }
+        boolean hasMoreMatches = surveys.size() > size;
+        List<Survey> page = hasMoreMatches ? surveys.subList(0, size) : surveys;
+        SurveyExploreCursor nextPosition = hasMoreMatches ? explorePosition(page.getLast())
+                : moreCandidates ? position : null;
+        String nextCursor = nextPosition == null ? null : nextPosition.encode(sort);
         List<Long> surveyIds = page.stream().map(Survey::getId).toList();
         Map<Long, List<StatusCount>> counts = recruitmentCounts(surveyIds, now);
-        Map<Long, List<SurveyTargetCondition>> conditions = surveyIds.isEmpty() ? Map.of()
-                : targetConditionRepository.findAllBySurvey_IdIn(surveyIds).stream()
-                        .collect(Collectors.groupingBy(condition -> condition.getSurvey().getId()));
         List<SurveyExploreItemResponse> content = page.stream().map(survey -> {
             SurveyRecruitment seats = SurveyRecruitment.from(survey, counts.getOrDefault(survey.getId(), List.of()));
             return new SurveyExploreItemResponse(survey.getId(), survey.getTitle(), survey.getDurationMinutes(),
                     survey.getPayMinutes(), survey.getMinAge(), survey.getMaxAge(),
-                    SurveyTargetMatcher.restrictedConditions(conditions.getOrDefault(survey.getId(), List.of())),
+                    conditionsBySurvey.get(survey.getId()),
                     survey.getTargetDescription(), seats.toResponse(survey.getTargetCount()),
                     StringUtils.hasText(survey.getRewardDescription()));
         }).toList();
-        return new CursorSliceResponse<>(content, new CursorSliceResponse.PageInfo(size, content.size(), nextCursor, hasNext),
+        return new CursorSliceResponse<>(content, new CursorSliceResponse.PageInfo(size, content.size(), nextCursor,
+                nextPosition != null),
                 new CursorSliceResponse.Sort(true, sort.name(), sort.isAscending() ? "ASC" : "DESC"));
+    }
+
+    private SurveyExploreCursor explorePosition(Survey survey) {
+        return new SurveyExploreCursor(survey.getCreatedAt(), survey.getId(), survey.getDurationMinutes());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

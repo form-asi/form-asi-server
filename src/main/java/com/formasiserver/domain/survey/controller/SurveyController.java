@@ -62,10 +62,11 @@ public class SurveyController implements SurveyApi {
             @RequestParam(name = "size", defaultValue = "20") int size,
             @RequestParam(name = "duration", defaultValue = "ALL") SurveyExploreDuration duration,
             @RequestParam(name = "sort", defaultValue = "NEWEST") SurveyExploreSort sort,
-            @RequestParam(name = "excludeParticipated", defaultValue = "false") boolean excludeParticipated) {
+            @RequestParam(name = "excludeParticipated", defaultValue = "false") boolean excludeParticipated,
+            @RequestParam(name = "excludeProfileMismatch", defaultValue = "false") boolean excludeProfileMismatch) {
         requireCompletedOnboarding(principal);
         return BaseResponse.success(surveyService.explore(principal.userId(), cursor, size, duration, sort,
-                excludeParticipated));
+                excludeParticipated, excludeProfileMismatch));
     }
 
     @Override
