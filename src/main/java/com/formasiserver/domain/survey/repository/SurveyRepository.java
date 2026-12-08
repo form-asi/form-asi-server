@@ -16,6 +16,21 @@ public interface SurveyRepository extends JpaRepository<Survey, Long> {
 
     List<Survey> findAllByUser_UserIdOrderByCreatedAtDescIdDesc(UUID userId);
 
+    @Query("""
+            select s from Survey s
+            where s.status = OPEN and s.user.userId <> :userId
+                and not exists (
+                    select 1 from SurveyHidden hidden
+                    where hidden.user.userId = :userId and hidden.survey = s
+                )
+                and not exists (
+                    select 1 from SurveyResponse response
+                    where response.user.userId = :userId and response.survey = s
+                        and (response.submittedAt is not null or response.status in (CONFIRMED, REJECTED))
+                )
+            """)
+    List<Survey> findOpenRecommendationSurveys(@Param("userId") UUID userId);
+
     Optional<Survey> findByIdAndUser_UserId(long id, UUID userId);
 
     @Modifying
