@@ -97,6 +97,16 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
     long sumEarnedAndInProgressMinutes(@Param("userId") UUID userId, @Param("dayStart") Instant dayStart,
             @Param("nextDayStart") Instant nextDayStart, @Param("now") Instant now);
 
+    @Query("""
+            select response.survey.id as surveyId, coalesce(sum(response.paidMinutes), 0) as minutes
+            from SurveyResponse response
+            where response.user.userId = :userId and response.status = CONFIRMED
+                and response.submittedAt >= :dayStart and response.submittedAt < :nextDayStart
+            group by response.survey.id
+            """)
+    List<EarnedMinutes> findEarnedMinutesBySurvey(@Param("userId") UUID userId,
+            @Param("dayStart") Instant dayStart, @Param("nextDayStart") Instant nextDayStart);
+
     Optional<SurveyResponse> findByIdAndSurvey_IdAndUser_UserId(long id, long surveyId, UUID userId);
 
     Optional<SurveyResponse> findByIdAndSurvey_IdAndStatus(long id, long surveyId, SurveyResponseStatus status);
@@ -116,5 +126,12 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
         SurveyResponseStatus getStatus();
 
         long getCount();
+    }
+
+    interface EarnedMinutes {
+
+        long getSurveyId();
+
+        long getMinutes();
     }
 }

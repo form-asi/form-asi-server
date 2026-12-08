@@ -26,6 +26,7 @@ import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
+import com.formasiserver.domain.survey.dto.response.TodaySurveyRecommendationsResponse;
 import com.formasiserver.global.response.BaseResponse;
 import com.formasiserver.global.response.CursorSliceResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -41,6 +42,27 @@ import org.springframework.http.ResponseEntity;
 @SecurityRequirement(name = BEARER_AUTH)
 public interface SurveyApi {
 
+    @Operation(summary = "오늘의 추천 설문 조회", description = """
+            한국 시간 기준으로 추천 설문을 최대 10개 선정하고 당일 추천 순서를 유지합니다.
+            기본 목표는 앞 3개입니다. 지급 예정 시간이 15분 미만이면 순서대로 최대 5개까지 담습니다.
+            오늘 확정된 목표 설문은 완료로 표시합니다. 오늘 전체 적립 시간에는 목표 밖 응답도 포함합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "오늘의 추천 및 목표 진행률 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> todayRecommendations(
+            @Parameter(hidden = true) AuthenticatedUser principal);
+
+    @Operation(summary = "홈 추천 설문 숨김", description = """
+            해당 설문을 내 홈 추천에서 영구히 숨기고 남은 후보를 추천 목록 뒤에 채웁니다.
+            갱신된 추천과 목표 진행률을 반환합니다. 이미 숨긴 설문을 다시 요청해도 현재 홈 데이터를 반환합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "갱신된 오늘의 추천 및 목표 진행률", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "설문을 찾을 수 없습니다.")
+    ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> hideRecommendation(
+            @Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
     @Operation(summary = "전체 설문 목록 조회", description = """
             모집 중인 설문을 조회합니다. 기본 정렬은 최신 등록순이며, 진행 중인 슬롯으로 자리가 잠시 꽉 찬 설문도 포함합니다.
             다음 페이지는 같은 필터와 정렬에 `data.pageInfo.nextCursor`를 전달해 조회합니다.
