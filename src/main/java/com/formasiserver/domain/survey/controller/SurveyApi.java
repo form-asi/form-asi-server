@@ -23,6 +23,7 @@ import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
+import com.formasiserver.domain.survey.dto.response.TodaySurveyRecommendationsResponse;
 import com.formasiserver.global.response.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -35,6 +36,17 @@ import org.springframework.http.ResponseEntity;
 @Tag(name = "Survey", description = "설문 등록, 조회, 참여 및 인증")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface SurveyApi {
+
+    @Operation(summary = "오늘의 추천 설문 조회", description = """
+            한국 시간 기준으로 추천 설문을 최대 10개 선정하고 당일 추천 순서를 유지합니다.
+            기본 목표는 앞 3개입니다. 지급 예정 시간이 15분 미만이면 순서대로 최대 5개까지 담습니다.
+            오늘 확정된 목표 설문은 완료로 표시합니다. 오늘 전체 적립 시간에는 목표 밖 응답도 포함합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "오늘의 추천 및 목표 진행률 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> todayRecommendations(
+            @Parameter(hidden = true) AuthenticatedUser principal);
 
     @Operation(summary = "신고 증거 이미지 업로드 URL 발급",
             description = "확정 응답 제출 후 7일 이내에 신고 증거 이미지 한 장을 업로드할 URL을 발급합니다.")

@@ -21,7 +21,9 @@ import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
 import com.formasiserver.domain.survey.dto.response.SurveySubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
+import com.formasiserver.domain.survey.dto.response.TodaySurveyRecommendationsResponse;
 import com.formasiserver.domain.survey.service.SurveyService;
+import com.formasiserver.domain.survey.service.TodaySurveyRecommendationsService;
 import com.formasiserver.domain.user.entity.UserStatus;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
@@ -48,6 +50,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class SurveyController implements SurveyApi {
 
     private final SurveyService surveyService;
+    private final TodaySurveyRecommendationsService recommendationsService;
+
+    @Override
+    @GetMapping("/recommendations/today")
+    public ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> todayRecommendations(
+            @AuthenticationPrincipal AuthenticatedUser principal) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(recommendationsService.findToday(principal.userId())));
+    }
 
     @Override
     @GetMapping("/me")
