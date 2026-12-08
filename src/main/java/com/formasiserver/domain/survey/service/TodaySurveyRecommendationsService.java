@@ -5,8 +5,10 @@ import com.formasiserver.domain.survey.dto.response.TodaySurveyRecommendationsRe
 import com.formasiserver.domain.survey.dto.response.TodaySurveyRecommendationsResponse.Card;
 import com.formasiserver.domain.survey.entity.HomeRecommendation;
 import com.formasiserver.domain.survey.entity.Survey;
+import com.formasiserver.domain.survey.entity.SurveyHidden;
 import com.formasiserver.domain.survey.repository.HomeRecommendationRepository;
 import com.formasiserver.domain.survey.repository.SurveyHiddenRepository;
+import com.formasiserver.domain.survey.repository.SurveyRepository;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository.EarnedMinutes;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository.StatusCount;
@@ -46,6 +48,7 @@ public class TodaySurveyRecommendationsService {
     private final UserService userService;
     private final HomeRecommendationRepository recommendationRepository;
     private final SurveyHiddenRepository hiddenRepository;
+    private final SurveyRepository surveyRepository;
     private final SurveyResponseRepository responseRepository;
     private final SurveyRecommendationCandidates candidates;
     private final HelpTimeService helpTimeService;
@@ -55,9 +58,27 @@ public class TodaySurveyRecommendationsService {
         User user = userRepository.findByUserId(userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED));
         Instant now = Instant.now();
-        LocalDate today = now.atZone(KOREA_ZONE).toLocalDate();
         UserProfileResponse profile = userService.getMyProfile(userId);
+        return refreshToday(user, profile, now);
+    }
 
+    @Transactional
+    public TodaySurveyRecommendationsResponse hideRecommendation(UUID userId, long surveyId) {
+        User user = userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED));
+        Instant now = Instant.now();
+        UserProfileResponse profile = userService.getMyProfile(userId);
+        if (!hiddenRepository.existsByUser_UserIdAndSurvey_Id(userId, surveyId)) {
+            Survey survey = surveyRepository.findById(surveyId)
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+            hiddenRepository.save(SurveyHidden.of(user, survey));
+        }
+        return refreshToday(user, profile, now);
+    }
+
+    private TodaySurveyRecommendationsResponse refreshToday(User user, UserProfileResponse profile, Instant now) {
+        UUID userId = user.getUserId();
+        LocalDate today = now.atZone(KOREA_ZONE).toLocalDate();
         List<HomeRecommendation> saved = recommendationRepository.findAllByUser_UserIdAndRecDateOrderByRank(userId,
                 today);
         Map<Long, Long> earnedMinutes = responseRepository.findEarnedMinutesBySurvey(userId,

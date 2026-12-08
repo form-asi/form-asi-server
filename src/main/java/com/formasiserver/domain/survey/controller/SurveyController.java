@@ -38,6 +38,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -58,6 +59,14 @@ public class SurveyController implements SurveyApi {
             @AuthenticationPrincipal AuthenticatedUser principal) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(BaseResponse.success(recommendationsService.findToday(principal.userId())));
+    }
+
+    @Override
+    @PutMapping("/{surveyId}/recommendation-hidden")
+    public ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> hideRecommendation(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(recommendationsService.hideRecommendation(principal.userId(), surveyId)));
     }
 
     @Override

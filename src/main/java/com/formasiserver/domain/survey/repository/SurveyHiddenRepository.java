@@ -10,6 +10,8 @@ import org.springframework.data.repository.query.Param;
 
 public interface SurveyHiddenRepository extends JpaRepository<SurveyHidden, Long> {
 
+    boolean existsByUser_UserIdAndSurvey_Id(UUID userId, long surveyId);
+
     @Query("""
             select hidden.survey.id from SurveyHidden hidden
             where hidden.user.userId = :userId and hidden.survey.id in :surveyIds

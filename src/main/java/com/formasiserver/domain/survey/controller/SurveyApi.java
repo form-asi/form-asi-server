@@ -48,6 +48,17 @@ public interface SurveyApi {
     ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> todayRecommendations(
             @Parameter(hidden = true) AuthenticatedUser principal);
 
+    @Operation(summary = "홈 추천 설문 숨김", description = """
+            해당 설문을 내 홈 추천에서 영구히 숨기고 남은 후보를 추천 목록 뒤에 채웁니다.
+            갱신된 추천과 목표 진행률을 반환합니다. 이미 숨긴 설문을 다시 요청해도 현재 홈 데이터를 반환합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "갱신된 오늘의 추천 및 목표 진행률", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "PROFILE_REQUIRED, ACCOUNT_SUSPENDED 또는 ACCOUNT_WITHDRAWN")
+    @ApiResponse(responseCode = "404", description = "설문을 찾을 수 없습니다.")
+    ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> hideRecommendation(
+            @Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
+
     @Operation(summary = "신고 증거 이미지 업로드 URL 발급",
             description = "확정 응답 제출 후 7일 이내에 신고 증거 이미지 한 장을 업로드할 URL을 발급합니다.")
     @ApiResponse(responseCode = "200", description = "업로드 URL 발급 성공", useReturnTypeSchema = true)
