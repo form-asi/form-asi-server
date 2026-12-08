@@ -4,6 +4,8 @@ import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.ReportSubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreDuration;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreSort;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
@@ -15,6 +17,7 @@ import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyExploreItemResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
@@ -28,9 +31,11 @@ import com.formasiserver.domain.user.entity.UserStatus;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import com.formasiserver.global.response.BaseResponse;
+import com.formasiserver.global.response.CursorSliceResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -67,6 +72,21 @@ public class SurveyController implements SurveyApi {
             @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(BaseResponse.success(recommendationsService.hideRecommendation(principal.userId(), surveyId)));
+    }
+
+    @Override
+    @GetMapping
+    public BaseResponse<CursorSliceResponse<SurveyExploreItemResponse>> explore(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam(name = "cursor", required = false) @Nullable String cursor,
+            @RequestParam(name = "size", defaultValue = "20") int size,
+            @RequestParam(name = "duration", defaultValue = "ALL") SurveyExploreDuration duration,
+            @RequestParam(name = "sort", defaultValue = "NEWEST") SurveyExploreSort sort,
+            @RequestParam(name = "excludeParticipated", defaultValue = "false") boolean excludeParticipated,
+            @RequestParam(name = "excludeProfileMismatch", defaultValue = "false") boolean excludeProfileMismatch) {
+        requireCompletedOnboarding(principal);
+        return BaseResponse.success(surveyService.explore(principal.userId(), cursor, size, duration, sort,
+                excludeParticipated, excludeProfileMismatch));
     }
 
     @Override

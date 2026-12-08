@@ -6,6 +6,8 @@ import com.formasiserver.domain.auth.security.AuthenticatedUser;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
 import com.formasiserver.domain.survey.dto.request.ReportSubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreDuration;
+import com.formasiserver.domain.survey.dto.request.SurveyExploreSort;
 import com.formasiserver.domain.survey.dto.request.SurveyScreenshotUploadRequest;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
@@ -17,6 +19,7 @@ import com.formasiserver.domain.survey.dto.response.ReportSubmitResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyCreateResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyDetailResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyExploreItemResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyScreenshotUploadResponse;
 import com.formasiserver.domain.survey.dto.response.SurveyStartResponse;
@@ -25,12 +28,14 @@ import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseQuoteRes
 import com.formasiserver.domain.survey.dto.response.SurveyTargetIncreaseResponse;
 import com.formasiserver.domain.survey.dto.response.TodaySurveyRecommendationsResponse;
 import com.formasiserver.global.response.BaseResponse;
+import com.formasiserver.global.response.CursorSliceResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.ResponseEntity;
 
 @Tag(name = "Survey", description = "설문 등록, 조회, 참여 및 인증")
@@ -58,6 +63,29 @@ public interface SurveyApi {
     @ApiResponse(responseCode = "404", description = "설문을 찾을 수 없습니다.")
     ResponseEntity<BaseResponse<TodaySurveyRecommendationsResponse>> hideRecommendation(
             @Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
+    @Operation(summary = "전체 설문 목록 조회", description = """
+            모집 중인 설문을 조회합니다. 기본 정렬은 최신 등록순이며, 진행 중인 슬롯으로 자리가 잠시 꽉 찬 설문도 포함합니다.
+            다음 페이지는 같은 필터와 정렬에 `data.pageInfo.nextCursor`를 전달해 조회합니다.
+            필터나 정렬을 바꾸면 커서를 생략하고 첫 페이지를 조회합니다.
+            대상 제외 필터는 요청당 후보를 최대 500개 판정합니다. 상한 이후에 조회할 후보가 남으면
+            `data.content`가 비어 있거나 `size`보다 적어도 `hasNext`는 true입니다.
+            마지막 페이지의 `nextCursor`는 null이며, 결과가 없으면 `data.content`는 빈 배열입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "전체 설문 목록 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "필터, 정렬, 커서 또는 페이지 크기가 올바르지 않습니다.")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
+    BaseResponse<CursorSliceResponse<SurveyExploreItemResponse>> explore(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "직전 응답의 data.pageInfo.nextCursor. 첫 페이지에서는 생략합니다.") @Nullable String cursor,
+            @Parameter(description = "페이지 크기. 1~50이며 기본값은 20입니다.", example = "20") int size,
+            @Parameter(description = "설문 소요 시간 필터. 경계값을 포함하며 기본값은 ALL입니다.")
+            SurveyExploreDuration duration,
+            @Parameter(description = "설문 정렬. 기본값은 NEWEST입니다.") SurveyExploreSort sort,
+            @Parameter(description = "true이면 내 응답이 확정된 설문을 제외합니다. 기본값은 false입니다.")
+            boolean excludeParticipated,
+            @Parameter(description = "true이면 내 프로필과 대상 조건이 맞지 않는 설문을 제외합니다. 기본값은 false입니다.")
+            boolean excludeProfileMismatch);
 
     @Operation(summary = "신고 증거 이미지 업로드 URL 발급",
             description = "확정 응답 제출 후 7일 이내에 신고 증거 이미지 한 장을 업로드할 URL을 발급합니다.")
