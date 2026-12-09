@@ -403,24 +403,39 @@ class SurveyDetailTest {
         jdbcTemplate.update("UPDATE survey SET status = 'CLOSED', closed_at = now() WHERE id = ?", closed);
 
         myList(MY_SURVEYS, owner).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(2))
-                .andExpect(jsonPath("$.data[0].surveyId").value(closed))
-                .andExpect(jsonPath("$.data[0].closedAt").isString())
-                .andExpect(jsonPath("$.data[0].canClose").value(false))
-                .andExpect(jsonPath("$.data[0].canIncreaseTarget").value(true))
-                .andExpect(jsonPath("$.data[1].surveyId").value(open))
-                .andExpect(jsonPath("$.data[1].status").value("OPEN"))
-                .andExpect(jsonPath("$.data[1].recruitment.confirmedCount").value(1))
-                .andExpect(jsonPath("$.data[1].recruitment.inProgressCount").value(1))
-                .andExpect(jsonPath("$.data[1].recruitment.remainingCount").value(0))
-                .andExpect(jsonPath("$.data[1].canClose").value(true));
+                .andExpect(jsonPath("$.data.content.length()").value(2))
+                .andExpect(jsonPath("$.data.pageInfo.size").value(20))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(closed))
+                .andExpect(jsonPath("$.data.content[0].closedAt").isString())
+                .andExpect(jsonPath("$.data.content[0].canClose").value(false))
+                .andExpect(jsonPath("$.data.content[0].canIncreaseTarget").value(true))
+                .andExpect(jsonPath("$.data.content[1].surveyId").value(open))
+                .andExpect(jsonPath("$.data.content[1].status").value("OPEN"))
+                .andExpect(jsonPath("$.data.content[1].recruitment.confirmedCount").value(1))
+                .andExpect(jsonPath("$.data.content[1].recruitment.inProgressCount").value(1))
+                .andExpect(jsonPath("$.data.content[1].recruitment.remainingCount").value(0))
+                .andExpect(jsonPath("$.data.content[1].canClose").value(true));
+
+        String body = myList(MY_SURVEYS + "?size=1", owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(closed))
+                .andExpect(jsonPath("$.data.pageInfo.numberOfElements").value(1))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true))
+                .andReturn().getResponse().getContentAsString();
+        String cursor = JsonPath.read(body, "$.data.pageInfo.nextCursor");
+
+        survey(owner, 2);
+        myList(MY_SURVEYS + "?size=1&cursor=" + cursor, owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(open))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false))
+                .andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
+        myList(MY_RESPONSES + "?cursor=" + cursor, owner).andExpect(status().isBadRequest());
     }
 
     @Test
     void filtersOwnResponseHistoryAndMatchesSubmissionEligibility() throws Exception {
         UUID owner = member("ACTIVE", null);
         UUID viewer = member("ACTIVE", null);
-        long acceptedSurvey = survey(owner, 1);
+        long acceptedSurvey = survey(owner, 2);
         long confirmed = slot(acceptedSurvey, viewer, "CONFIRMED", -1);
         jdbcTemplate.update("UPDATE survey_response SET submitted_at = now(), paid_minutes = 5 WHERE id = ?", confirmed);
         slot(acceptedSurvey, viewer, "IN_PROGRESS", -1);
@@ -439,28 +454,96 @@ class SurveyDetailTest {
         slot(survey(owner, 1), owner, "IN_PROGRESS", 5);
 
         myList(MY_RESPONSES, viewer).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(4));
+                .andExpect(jsonPath("$.data.content.length()").value(4));
         myList(MY_RESPONSES + "?status=IN_PROGRESS", viewer).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[*].responseId", containsInAnyOrder((int) validBeforeClose, (int) expiredWithSpace)))
-                .andExpect(jsonPath("$.data[0].submittedAt").value(Matchers.nullValue()))
-                .andExpect(jsonPath("$.data[0].canCertify").value(true))
-                .andExpect(jsonPath("$.data[1].canCertify").value(true));
+                .andExpect(jsonPath("$.data.content[*].responseId", containsInAnyOrder((int) validBeforeClose, (int) expiredWithSpace)))
+                .andExpect(jsonPath("$.data.content[0].submittedAt").value(Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.content[0].canCertify").value(true))
+                .andExpect(jsonPath("$.data.content[1].canCertify").value(true));
         myList(MY_RESPONSES + "?status=ACCEPTED", viewer).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].responseId").value(confirmed))
-                .andExpect(jsonPath("$.data[0].paidMinutes").value(5))
-                .andExpect(jsonPath("$.data[0].submittedAt").isString())
-                .andExpect(jsonPath("$.data[0].canCertify").value(false));
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].responseId").value(confirmed))
+                .andExpect(jsonPath("$.data.content[0].paidMinutes").value(5))
+                .andExpect(jsonPath("$.data.content[0].submittedAt").isString())
+                .andExpect(jsonPath("$.data.content[0].canCertify").value(false));
         myList(MY_RESPONSES + "?status=NOT_ACCEPTED", viewer).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].responseId").value(rejected))
-                .andExpect(jsonPath("$.data[0].rejectionReason").value("SLOT_UNAVAILABLE"));
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].responseId").value(rejected))
+                .andExpect(jsonPath("$.data.content[0].rejectionReason").value("SLOT_UNAVAILABLE"));
         detail(full, viewer).andExpect(jsonPath("$.data.certificationAction.enabled").value(false));
+
+        String body = myList(MY_RESPONSES + "?size=1&status=IN_PROGRESS", viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].responseId").value(expiredWithSpace))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true))
+                .andReturn().getResponse().getContentAsString();
+        String cursor = JsonPath.read(body, "$.data.pageInfo.nextCursor");
+        myList(MY_RESPONSES + "?size=1&status=IN_PROGRESS&cursor=" + cursor, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].responseId").value(validBeforeClose))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false))
+                .andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
+        myList(MY_RESPONSES + "?cursor=" + cursor, viewer).andExpect(status().isBadRequest());
+
+        String newest = myList(MY_RESPONSES + "?size=2", viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].responseId").value(rejected))
+                .andExpect(jsonPath("$.data.content[1].responseId").value(confirmed))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true))
+                .andReturn().getResponse().getContentAsString();
+        String nextCursor = JsonPath.read(newest, "$.data.pageInfo.nextCursor");
+        myList(MY_RESPONSES + "?size=2&cursor=" + nextCursor, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].responseId").value(expiredWithSpace))
+                .andExpect(jsonPath("$.data.content[1].responseId").value(validBeforeClose))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false));
 
         jdbcTemplate.update("UPDATE survey_response SET expires_at = now() WHERE id = ?", validBeforeClose);
         myList(MY_RESPONSES + "?status=IN_PROGRESS", viewer).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].responseId").value(expiredWithSpace));
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].responseId").value(expiredWithSpace));
+    }
+
+    @Test
+    void continuesResponseHistoryAfterEmptyOrPartialPagesAtTheScanLimit() throws Exception {
+        UUID owner = member("ACTIVE", null);
+        UUID viewer = member("ACTIVE", null);
+        long retriedSurvey = survey(owner, 2);
+        long olderConfirmed = slot(retriedSurvey, viewer, "CONFIRMED", -1);
+        jdbcTemplate.update("""
+                UPDATE survey_response
+                SET started_at = now() - interval '25 minutes', submitted_at = now() - interval '20 minutes'
+                WHERE id = ?
+                """, olderConfirmed);
+        long active = slot(survey(owner, 2), viewer, "IN_PROGRESS", 5);
+        long newestConfirmed = slot(survey(owner, 2), viewer, "CONFIRMED", -1);
+        jdbcTemplate.update("UPDATE survey_response SET submitted_at = now() WHERE id = ?", newestConfirmed);
+        jdbcTemplate.update("""
+                INSERT INTO survey_response (survey_id, user_id, status, started_at, expires_at, created_at, updated_at)
+                SELECT ?, ?, 'EXPIRED', now() - interval '10 minutes', now() - interval '1 minute', now(), now()
+                FROM generate_series(1, 500)
+                """, retriedSurvey, viewer);
+
+        String inProgress = MY_RESPONSES + "?size=2&status=IN_PROGRESS";
+        String empty = myList(inProgress, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").isEmpty())
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true))
+                .andReturn().getResponse().getContentAsString();
+        String emptyPageCursor = JsonPath.read(empty, "$.data.pageInfo.nextCursor");
+        myList(inProgress + "&cursor=" + emptyPageCursor, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].responseId").value(active))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false));
+
+        String all = MY_RESPONSES + "?size=2";
+        String partial = myList(all, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].responseId").value(newestConfirmed))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(true))
+                .andReturn().getResponse().getContentAsString();
+        String partialPageCursor = JsonPath.read(partial, "$.data.pageInfo.nextCursor");
+        myList(all + "&cursor=" + partialPageCursor, viewer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(2))
+                .andExpect(jsonPath("$.data.content[0].responseId").value(active))
+                .andExpect(jsonPath("$.data.content[1].responseId").value(olderConfirmed))
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false))
+                .andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
     }
 
     @Test
@@ -474,7 +557,13 @@ class SurveyDetailTest {
                 .andExpect(jsonPath("$.error.code").value("PROFILE_REQUIRED"));
         UUID active = member("ACTIVE", null);
         myList(MY_RESPONSES + "?status=INVALID", active).andExpect(status().isBadRequest());
-        myList(MY_RESPONSES, active).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+        myList(MY_RESPONSES + "?size=51", active).andExpect(status().isBadRequest());
+        myList(MY_SURVEYS + "?size=0", active).andExpect(status().isBadRequest());
+        myList(MY_SURVEYS + "?cursor=invalid", active).andExpect(status().isBadRequest());
+        myList(MY_RESPONSES, active).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").isEmpty())
+                .andExpect(jsonPath("$.data.pageInfo.hasNext").value(false))
+                .andExpect(jsonPath("$.data.pageInfo.nextCursor").value(nullValue()));
     }
 
     private String assertExplorePages(UUID viewer, String params, String sort, String direction, long... surveyIds)

@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -14,7 +16,16 @@ import org.springframework.data.repository.query.Param;
 
 public interface SurveyRepository extends JpaRepository<Survey, Long>, SurveyQueryRepository {
 
-    List<Survey> findAllByUser_UserIdOrderByCreatedAtDescIdDesc(UUID userId);
+    @Query("""
+            select s from Survey s
+            where s.user.userId = :userId and (
+                :beforeId is null or s.createdAt < :beforeTime
+                or (s.createdAt = :beforeTime and s.id < :beforeId)
+            )
+            order by s.createdAt desc, s.id desc
+            """)
+    List<Survey> findRegisteredPage(@Param("userId") UUID userId,
+            @Param("beforeTime") @Nullable Instant beforeTime, @Param("beforeId") @Nullable Long beforeId, Limit limit);
 
     @Query("""
             select s from Survey s

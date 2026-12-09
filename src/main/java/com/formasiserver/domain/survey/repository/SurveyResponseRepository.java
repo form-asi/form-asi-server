@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -71,11 +73,23 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
     void clearCloseRefundsOnReopen(@Param("surveyId") long surveyId);
 
     @Query("""
-            select response from SurveyResponse response
-            join fetch response.survey
-            where response.user.userId = :userId
+            select r.id as id, r.survey.id as surveyId, coalesce(r.submittedAt, r.startedAt) as activityAt
+            from SurveyResponse r
+            where r.user.userId = :userId and r.status in :statuses and (
+                :beforeId is null or coalesce(r.submittedAt, r.startedAt) < :beforeTime
+                or (coalesce(r.submittedAt, r.startedAt) = :beforeTime and r.id < :beforeId)
+            )
+            order by activityAt desc, r.id desc
             """)
-    List<SurveyResponse> findHistoryByUserId(@Param("userId") UUID userId);
+    List<ResponseCandidate> findResponseCandidates(@Param("userId") UUID userId,
+            @Param("statuses") Set<SurveyResponseStatus> statuses, @Param("beforeTime") @Nullable Instant beforeTime,
+            @Param("beforeId") @Nullable Long beforeId, Limit limit);
+
+    @Query("""
+            select r from SurveyResponse r join fetch r.survey
+            where r.user.userId = :userId and r.survey.id in :surveyIds
+            """)
+    List<SurveyResponse> findHistoryForSurveys(@Param("userId") UUID userId, @Param("surveyIds") List<Long> surveyIds);
 
     @Query("""
             select response from SurveyResponse response
@@ -118,6 +132,15 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
             long surveyId, UUID userId, SurveyResponseStatus status, Instant now);
 
     Optional<SurveyResponse> findFirstBySurvey_IdAndUser_UserIdOrderByIdDesc(long surveyId, UUID userId);
+
+    interface ResponseCandidate {
+
+        long getId();
+
+        long getSurveyId();
+
+        Instant getActivityAt();
+    }
 
     interface StatusCount {
 
