@@ -34,7 +34,6 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import java.util.List;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.ResponseEntity;
 
@@ -115,12 +114,19 @@ public interface SurveyApi {
     ResponseEntity<BaseResponse<ReportDetailResponse>> reportDetail(
             @Parameter(hidden = true) AuthenticatedUser principal, long surveyId, long responseId);
 
-    @Operation(summary = "내가 등록한 설문 목록 조회", description = "본인이 등록한 설문과 모집 현황을 등록일 최신순으로 반환합니다.")
+    @Operation(summary = "내가 등록한 설문 목록 조회", description = """
+            본인이 등록한 설문과 모집 현황을 등록일 최신순으로 반환합니다.
+            다음 페이지는 `data.pageInfo.nextCursor`를 전달해 조회합니다.
+            마지막 페이지의 `nextCursor`는 null이며, 결과가 없으면 `data.content`는 빈 배열입니다.
+            """)
     @ApiResponse(responseCode = "200", description = "등록한 설문 목록 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "커서 또는 페이지 크기가 올바르지 않습니다.")
     @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
     @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
-    BaseResponse<List<MyRegisteredSurveyResponse>> myRegisteredSurveys(
-            @Parameter(hidden = true) AuthenticatedUser principal);
+    BaseResponse<CursorSliceResponse<MyRegisteredSurveyResponse>> myRegisteredSurveys(
+            @Parameter(hidden = true) AuthenticatedUser principal,
+            @Parameter(description = "직전 응답의 data.pageInfo.nextCursor. 첫 페이지에서는 생략합니다.") @Nullable String cursor,
+            @Parameter(description = "페이지 크기. 1~50이며 기본값은 20입니다.", example = "20") int size);
 
     @Operation(summary = "내 설문 조기 마감", description = """
             모집을 종료하고 빈자리 몫의 시간은 즉시 반환합니다. 이미 시작한 유효 슬롯은 만료 전까지 제출할 수 있습니다.
@@ -169,12 +175,18 @@ public interface SurveyApi {
             설문당 본인의 응답 한 건을 반환합니다. 확정 응답, 유효한 슬롯, 최신 이력 순으로 우선합니다.
             제출한 응답은 제출 시각, 미제출 슬롯은 시작 시각을 기준으로 최신순으로 정렬합니다.
             모집 중에 빈자리가 있으면 만료된 미제출 슬롯도 `IN_PROGRESS`로 표시합니다.
+            다음 페이지는 같은 상태 필터에 `data.pageInfo.nextCursor`를 전달해 조회합니다.
+            상태 필터를 바꾸면 커서를 생략하고 첫 페이지를 조회합니다.
+            요청당 후보 응답을 최대 500건 판정합니다. 상한 이후에 후보가 남으면
+            `data.content`가 비어 있거나 `size`보다 적어도 `hasNext`는 true입니다.
+            마지막 페이지의 `nextCursor`는 null이며, 결과가 없으면 `data.content`는 빈 배열입니다.
             """)
     @ApiResponse(responseCode = "200", description = "응답한 설문 목록 조회 성공", useReturnTypeSchema = true)
-    @ApiResponse(responseCode = "400", description = "올바르지 않은 상태 필터")
+    @ApiResponse(responseCode = "400", description = "상태 필터, 커서 또는 페이지 크기가 올바르지 않습니다.")
     @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
     @ApiResponse(responseCode = "403", description = "온보딩 전이거나 정지 또는 탈퇴한 계정")
-    BaseResponse<List<MySurveyResponse>> mySurveyResponses(@Parameter(hidden = true) AuthenticatedUser principal,
+    BaseResponse<CursorSliceResponse<MySurveyResponse>> mySurveyResponses(
+            @Parameter(hidden = true) AuthenticatedUser principal,
             @Parameter(description = """
                     URL의 `status`에 아래 코드값을 보냅니다.
 
@@ -182,7 +194,9 @@ public interface SurveyApi {
                     - `IN_PROGRESS` 진행 중
                     - `ACCEPTED` 인정
                     - `NOT_ACCEPTED` 미인정
-                    """, example = "ALL") MySurveyResponseFilter filter);
+                    """, example = "ALL") MySurveyResponseFilter filter,
+            @Parameter(description = "직전 응답의 data.pageInfo.nextCursor. 첫 페이지에서는 생략합니다.") @Nullable String cursor,
+            @Parameter(description = "페이지 크기. 1~50이며 기본값은 20입니다.", example = "20") int size);
 
     @Operation(summary = "내 설문이 받은 응답 조회", description = """
             설문 등록자가 모집 현황과 확정 응답을 제출 최신순으로 조회합니다.

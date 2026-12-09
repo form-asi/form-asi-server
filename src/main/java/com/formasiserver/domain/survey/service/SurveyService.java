@@ -8,6 +8,7 @@ import com.formasiserver.domain.survey.dto.request.SurveyCreateRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyExploreCursor;
 import com.formasiserver.domain.survey.dto.request.SurveyExploreDuration;
 import com.formasiserver.domain.survey.dto.request.SurveyExploreSort;
+import com.formasiserver.domain.survey.dto.request.SurveyListCursor;
 import com.formasiserver.domain.survey.dto.request.SurveySubmitRequest;
 import com.formasiserver.domain.survey.dto.request.SurveyTargetIncreaseRequest;
 import com.formasiserver.domain.survey.dto.response.MyRegisteredSurveyResponse;
@@ -47,6 +48,7 @@ import com.formasiserver.domain.survey.repository.ReportRepository;
 import com.formasiserver.domain.survey.repository.SurveyPurposeRepository;
 import com.formasiserver.domain.survey.repository.SurveyRepository;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository;
+import com.formasiserver.domain.survey.repository.SurveyResponseRepository.ResponseCandidate;
 import com.formasiserver.domain.survey.repository.SurveyResponseRepository.StatusCount;
 import com.formasiserver.domain.survey.repository.SurveyTargetConditionRepository;
 import com.formasiserver.domain.survey.utils.SurveyCreateRequestValidator;
@@ -67,19 +69,20 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.exception.ConstraintViolationException;
 import org.jspecify.annotations.Nullable;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -92,6 +95,8 @@ public class SurveyService {
     private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
     private static final int PROFILE_EXPLORE_BATCH_SIZE = 100;
     private static final int PROFILE_EXPLORE_MAX_BATCHES = 5;
+    private static final int RESPONSE_HISTORY_BATCH_SIZE = 100;
+    private static final int RESPONSE_HISTORY_MAX_BATCHES = 5;
     private static final int DAILY_HELP_TIME_LIMIT = 200;
     private static final Duration SCREENSHOT_RETENTION = Duration.ofDays(30);
     private static final Duration SCREENSHOT_READ_TTL = Duration.ofMinutes(5);
@@ -112,9 +117,7 @@ public class SurveyService {
     public CursorSliceResponse<SurveyExploreItemResponse> explore(UUID userId, @Nullable String cursor, int size,
             SurveyExploreDuration duration, SurveyExploreSort sort, boolean excludeParticipated,
             boolean excludeProfileMismatch) {
-        if (size < 1 || size > 50) {
-            throw new ApiException(ErrorCode.INVALID_REQUEST);
-        }
+        validatePageSize(size);
         SurveyExploreCursor position = cursor == null ? null : SurveyExploreCursor.decode(cursor, sort);
         Instant now = Instant.now();
         int limit = size + 1;
@@ -183,38 +186,109 @@ public class SurveyService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<MyRegisteredSurveyResponse> findRegisteredSurveys(UUID userId) {
+    public CursorSliceResponse<MyRegisteredSurveyResponse> findRegisteredSurveys(UUID userId,
+            @Nullable String cursor, int size) {
+        validatePageSize(size);
+        String scope = "REGISTERED";
+        SurveyListCursor position = cursor == null ? null : SurveyListCursor.decode(cursor, scope);
         Instant now = Instant.now();
-        List<Survey> surveys = surveyRepository.findAllByUser_UserIdOrderByCreatedAtDescIdDesc(userId);
-        Map<Long, List<StatusCount>> counts = recruitmentCounts(surveys.stream().map(Survey::getId).toList(), now);
-        return surveys.stream().map(survey -> {
+        List<Survey> surveys = surveyRepository.findRegisteredPage(userId,
+                position == null ? null : position.timestamp(), position == null ? null : position.id(),
+                Limit.of(size + 1));
+        boolean hasNext = surveys.size() > size;
+        List<Survey> page = hasNext ? surveys.subList(0, size) : surveys;
+        Map<Long, List<StatusCount>> counts = recruitmentCounts(page.stream().map(Survey::getId).toList(), now);
+        List<MyRegisteredSurveyResponse> content = page.stream().map(survey -> {
             SurveyRecruitment seats = SurveyRecruitment.from(survey, counts.getOrDefault(survey.getId(), List.of()));
             return new MyRegisteredSurveyResponse(survey.getId(), survey.getTitle(), survey.getCreatedAt(),
                     survey.getClosedAt(), survey.getDurationMinutes(), seats.status(),
                     seats.toResponse(survey.getTargetCount()), seats.status() == SurveyStatus.OPEN, true);
         }).toList();
+        String nextCursor = null;
+        if (hasNext) {
+            Survey last = page.getLast();
+            nextCursor = new SurveyListCursor(last.getCreatedAt(), last.getId()).encode(scope);
+        }
+        return newestPage(content, size, nextCursor);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<MySurveyResponse> findSurveyResponses(UUID userId, MySurveyResponseFilter filter) {
+    public CursorSliceResponse<MySurveyResponse> findSurveyResponses(UUID userId, MySurveyResponseFilter filter,
+            @Nullable String cursor, int size) {
+        validatePageSize(size);
+        String scope = "RESPONSES_" + filter.name();
+        SurveyListCursor position = cursor == null ? null : SurveyListCursor.decode(cursor, scope);
         Instant now = Instant.now();
-        List<SurveyResponse> history = responseRepository.findHistoryByUserId(userId);
-        List<Long> surveyIds = history.stream().map(response -> response.getSurvey().getId()).distinct().toList();
+        Set<SurveyResponseStatus> candidateStatuses = filter.candidateStatuses();
+        Set<Long> checkedSurveyIds = new HashSet<>();
+        Map<Long, SurveyResponse> representatives = new HashMap<>();
+        List<MySurveyResponse> content = new ArrayList<>(size);
+        SurveyListCursor lastMatch = null;
+        boolean moreCandidates = false;
+        for (int batchNumber = 1; batchNumber <= RESPONSE_HISTORY_MAX_BATCHES; batchNumber++) {
+            // Read one extra candidate on the last batch to detect whether the scan can continue.
+            int fetchSize = batchNumber == RESPONSE_HISTORY_MAX_BATCHES
+                    ? RESPONSE_HISTORY_BATCH_SIZE + 1 : RESPONSE_HISTORY_BATCH_SIZE;
+            List<ResponseCandidate> candidates = responseRepository.findResponseCandidates(userId, candidateStatuses,
+                    position == null ? null : position.timestamp(), position == null ? null : position.id(),
+                    Limit.of(fetchSize));
+            moreCandidates = candidates.size() > RESPONSE_HISTORY_BATCH_SIZE;
+            int batchSize = Math.min(candidates.size(), RESPONSE_HISTORY_BATCH_SIZE);
+            List<ResponseCandidate> batch = candidates.subList(0, batchSize);
+            List<Long> uncheckedSurveyIds = batch.stream().map(ResponseCandidate::getSurveyId)
+                    .filter(checkedSurveyIds::add).toList();
+            if (!uncheckedSurveyIds.isEmpty()) {
+                representatives.putAll(findResponseRepresentatives(userId, uncheckedSurveyIds, now));
+            }
+
+            for (ResponseCandidate candidate : batch) {
+                SurveyResponse representative = representatives.get(candidate.getSurveyId());
+                if (representative == null || representative.getId() != candidate.getId()) {
+                    continue;
+                }
+                if (content.size() == size) {
+                    return newestPage(content, size, Objects.requireNonNull(lastMatch).encode(scope));
+                }
+                content.add(toListResponse(representative, now));
+                lastMatch = new SurveyListCursor(candidate.getActivityAt(), candidate.getId());
+            }
+            if (batchSize < RESPONSE_HISTORY_BATCH_SIZE) {
+                break;
+            }
+            ResponseCandidate lastCandidate = batch.getLast();
+            position = new SurveyListCursor(lastCandidate.getActivityAt(), lastCandidate.getId());
+        }
+        return newestPage(content, size, moreCandidates ? Objects.requireNonNull(position).encode(scope) : null);
+    }
+
+    private Map<Long, SurveyResponse> findResponseRepresentatives(UUID userId, List<Long> surveyIds, Instant now) {
+        // Use each survey's full history, independent of the tab and the current scan position.
+        Map<Long, List<SurveyResponse>> history = responseRepository.findHistoryForSurveys(userId, surveyIds).stream()
+                .collect(Collectors.groupingBy(response -> response.getSurvey().getId()));
         Map<Long, List<StatusCount>> counts = recruitmentCounts(surveyIds, now);
         Comparator<SurveyResponse> preference = Comparator
                 .comparingInt((SurveyResponse response) -> responsePriority(response.statusAt(now)))
                 .thenComparingLong(SurveyResponse::getId);
-        Map<Long, SurveyResponse> responses = history.stream()
-                .filter(response -> isVisible(response, counts.getOrDefault(response.getSurvey().getId(), List.of()), now))
-                .collect(Collectors.toMap(response -> response.getSurvey().getId(), Function.identity(),
-                        BinaryOperator.maxBy(preference)));
+        Map<Long, SurveyResponse> representatives = new HashMap<>();
+        history.forEach((surveyId, attempts) -> {
+            SurveyRecruitment recruitment = SurveyRecruitment.from(attempts.getFirst().getSurvey(),
+                    counts.getOrDefault(surveyId, List.of()));
+            attempts.stream().filter(response -> isVisible(response, recruitment, now)).max(preference)
+                    .ifPresent(response -> representatives.put(surveyId, response));
+        });
+        return representatives;
+    }
 
-        return responses.values().stream()
-                .sorted(Comparator.comparing(SurveyService::activityAt).thenComparingLong(SurveyResponse::getId)
-                        .reversed())
-                .map(response -> toListResponse(response, now))
-                .filter(response -> filter.matches(response.status()))
-                .toList();
+    private static void validatePageSize(int size) {
+        if (size < 1 || size > 50) {
+            throw new ApiException(ErrorCode.INVALID_REQUEST);
+        }
+    }
+
+    private static <T> CursorSliceResponse<T> newestPage(List<T> content, int size, @Nullable String nextCursor) {
+        return new CursorSliceResponse<>(content,
+                new CursorSliceResponse.PageInfo(size, content.size(), nextCursor, nextCursor != null),
+                new CursorSliceResponse.Sort(true, "NEWEST", "DESC"));
     }
 
     @Transactional
@@ -612,12 +686,6 @@ public class SurveyService {
         return Duration.ofSeconds(Math.max(0, Math.min(secondsLeft, SCREENSHOT_READ_TTL.toSeconds())));
     }
 
-    private static boolean isVisible(SurveyResponse response, List<StatusCount> counts, Instant now) {
-        SurveyResponseStatus status = response.statusAt(now);
-        return status == SurveyResponseStatus.CONFIRMED || status == SurveyResponseStatus.REJECTED
-                || SurveyRecruitment.from(response.getSurvey(), counts).canCertify(response, status);
-    }
-
     private static MySurveyResponse toListResponse(SurveyResponse response, Instant now) {
         Survey survey = response.getSurvey();
         return switch (response.statusAt(now)) {
@@ -631,16 +699,18 @@ public class SurveyService {
         };
     }
 
+    private static boolean isVisible(SurveyResponse response, SurveyRecruitment recruitment, Instant now) {
+        SurveyResponseStatus status = response.statusAt(now);
+        return status == SurveyResponseStatus.CONFIRMED || status == SurveyResponseStatus.REJECTED
+                || recruitment.canCertify(response, status);
+    }
+
     private static int responsePriority(SurveyResponseStatus status) {
         return switch (status) {
             case CONFIRMED -> 2;
             case IN_PROGRESS -> 1;
             case EXPIRED, REJECTED -> 0;
         };
-    }
-
-    private static Instant activityAt(SurveyResponse response) {
-        return response.getSubmittedAt() == null ? response.getStartedAt() : response.getSubmittedAt();
     }
 
     private static SurveySubmitResponse submissionResult(SurveyResponse response, long balance) {

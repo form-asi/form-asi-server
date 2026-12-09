@@ -33,7 +33,6 @@ import com.formasiserver.global.exception.ErrorCode;
 import com.formasiserver.global.response.BaseResponse;
 import com.formasiserver.global.response.CursorSliceResponse;
 import jakarta.validation.Valid;
-import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.CacheControl;
@@ -91,10 +90,12 @@ public class SurveyController implements SurveyApi {
 
     @Override
     @GetMapping("/me")
-    public BaseResponse<List<MyRegisteredSurveyResponse>> myRegisteredSurveys(
-            @AuthenticationPrincipal AuthenticatedUser principal) {
+    public BaseResponse<CursorSliceResponse<MyRegisteredSurveyResponse>> myRegisteredSurveys(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam(name = "cursor", required = false) @Nullable String cursor,
+            @RequestParam(name = "size", defaultValue = "20") int size) {
         requireCompletedOnboarding(principal);
-        return BaseResponse.success(surveyService.findRegisteredSurveys(principal.userId()));
+        return BaseResponse.success(surveyService.findRegisteredSurveys(principal.userId(), cursor, size));
     }
 
     @Override
@@ -121,11 +122,13 @@ public class SurveyController implements SurveyApi {
 
     @Override
     @GetMapping("/me/responses")
-    public BaseResponse<List<MySurveyResponse>> mySurveyResponses(
+    public BaseResponse<CursorSliceResponse<MySurveyResponse>> mySurveyResponses(
             @AuthenticationPrincipal AuthenticatedUser principal,
-            @RequestParam(name = "status", defaultValue = "ALL") MySurveyResponseFilter filter) {
+            @RequestParam(name = "status", defaultValue = "ALL") MySurveyResponseFilter filter,
+            @RequestParam(name = "cursor", required = false) @Nullable String cursor,
+            @RequestParam(name = "size", defaultValue = "20") int size) {
         requireCompletedOnboarding(principal);
-        return BaseResponse.success(surveyService.findSurveyResponses(principal.userId(), filter));
+        return BaseResponse.success(surveyService.findSurveyResponses(principal.userId(), filter, cursor, size));
     }
 
     @Override
