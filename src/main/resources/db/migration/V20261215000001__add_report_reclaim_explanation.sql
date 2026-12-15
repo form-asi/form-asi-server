@@ -1,0 +1,1 @@
+ALTER TABLE report ADD COLUMN IF NOT EXISTS reclaim_explanation VARCHAR(250);

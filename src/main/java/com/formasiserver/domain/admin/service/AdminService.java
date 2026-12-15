@@ -1,11 +1,14 @@
 package com.formasiserver.domain.admin.service;
 
+import com.formasiserver.domain.admin.dto.request.AdminReportDecisionRequest;
 import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
+import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse.ImageAccess;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse.Processing;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Item;
+import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.survey.entity.Report;
 import com.formasiserver.domain.survey.entity.Report.Status;
 import com.formasiserver.domain.survey.entity.Survey;
@@ -16,7 +19,10 @@ import com.formasiserver.domain.survey.repository.ReportRepository;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
@@ -32,6 +38,7 @@ public class AdminService {
 
     private final ReportRepository reportRepository;
     private final SurveyScreenshotStorage screenshotStorage;
+    private final HelpTimeService helpTimeService;
 
     @Transactional(readOnly = true)
     public AdminReportListResponse findReports(AdminReportFilter filter, String keyword, Pageable pageable) {
@@ -57,7 +64,32 @@ public class AdminService {
         return new AdminReportDetailResponse(toItem(report), response.getId(), response.getSubmittedAt(),
                 response.getSurvey().getDurationMinutes(), response.getActualDurationSeconds(), report.getReasonOther(),
                 report.getDetails(), evidence, responseScreenshot,
-                report.getStatus() == Status.PENDING_REVIEW ? response.getPaidMinutes() : null, processing(report));
+                report.getStatus() == Status.PENDING_REVIEW ? response.getPaidMinutes() : null,
+                COMPLETED_STATUSES.contains(report.getStatus()) ? toProcessing(report) : null);
+    }
+
+    @Transactional
+    public AdminReportDecisionResponse decideReport(long reportId, UUID adminId, AdminReportDecisionRequest request) {
+        String explanation = request.explanation();
+        if (request.decision() == AdminReportDecisionRequest.Decision.REJECT
+                && explanation != null && !explanation.isBlank()) {
+            throw new ApiException(ErrorCode.INVALID_REQUEST);
+        }
+
+        Report report = reportRepository.findForUpdateById(reportId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        if (report.getStatus() != Status.PENDING_REVIEW) {
+            throw new ApiException(ErrorCode.REPORT_ALREADY_PROCESSED);
+        }
+
+        if (request.decision() == AdminReportDecisionRequest.Decision.RECLAIM) {
+            helpTimeService.reclaimSurveyResponse(report.getSurveyResponse());
+            report.reclaim(adminId, Instant.now().truncatedTo(ChronoUnit.MICROS),
+                    explanation == null || explanation.isBlank() ? null : explanation.strip());
+        } else {
+            report.reject(adminId, Instant.now().truncatedTo(ChronoUnit.MICROS));
+        }
+        return new AdminReportDecisionResponse(reportId, report.getStatus(), toProcessing(report));
     }
 
     private Item toItem(Report report) {
@@ -67,14 +99,10 @@ public class AdminService {
                 survey.getUser().getNickname(), response.getUser().getNickname(), report.getReason());
     }
 
-    private Processing processing(Report report) {
-        if (!COMPLETED_STATUSES.contains(report.getStatus())) {
-            return null;
-        }
+    private Processing toProcessing(Report report) {
         boolean reclaimed = report.getStatus() == Status.RECLAIMED;
-        // 처리 전용 시각을 기록하기 전에는 처리자가 남은 건의 최종 수정 시각을 사용한다.
-        return new Processing(report.getProcessedBy(), report.getProcessedBy() == null ? null : report.getUpdatedAt(),
-                reclaimed ? report.getSurveyResponse().getPaidMinutes() : null, reclaimed);
+        return new Processing(report.getProcessedBy(), report.getProcessedAt(),
+                reclaimed ? report.getSurveyResponse().getPaidMinutes() : null, report.getReclaimExplanation(), reclaimed);
     }
 
     private ImageAccess signImage(String objectKey) {

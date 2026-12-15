@@ -78,6 +78,10 @@ public class TimeAccount extends BaseTimeEntity {
         balance = Math.addExact(balance, minutes);
     }
 
+    public void reclaimSurveyMinutes(int minutes) {
+        balance = Math.subtractExact(balance, minutes);
+    }
+
     public void restoreBonusMinutes(int minutes) {
         bonusBalance = Math.addExact(bonusBalance, minutes);
     }

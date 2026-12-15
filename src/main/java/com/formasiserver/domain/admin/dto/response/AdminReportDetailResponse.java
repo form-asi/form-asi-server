@@ -27,6 +27,7 @@ public record AdminReportDetailResponse(
             @Nullable UUID processedBy,
             @Nullable Instant processedAt,
             @Nullable Integer reclaimedMinutes,
+            @Nullable String reclaimExplanation,
             boolean returnedToReporter
     ) {
     }

@@ -364,7 +364,7 @@ class SurveyStartTest {
                 .andExpect(jsonPath("$.data.responseScreenshot.url").value("https://example.com/response-screenshot"))
                 .andExpect(jsonPath("$.data.responseScreenshot.expiresAt").value(expiresAt.toString()));
 
-        jdbcTemplate.update("UPDATE report SET status = 'RECLAIMED', processed_by = ?, updated_at = now() WHERE id = ?",
+        jdbcTemplate.update("UPDATE report SET status = 'RECLAIMED', processed_by = ?, processed_at = now() WHERE id = ?",
                 admin, reportId);
         mvc.perform(get(ADMIN_REPORTS + "/{id}", reportId).header(HttpHeaders.AUTHORIZATION, access))
                 .andExpect(status().isOk())
@@ -374,6 +374,99 @@ class SurveyStartTest {
                 .andExpect(jsonPath("$.data.processing.returnedToReporter").value(true));
         mvc.perform(get(ADMIN_REPORTS + "/{id}", Long.MAX_VALUE).header(HttpHeaders.AUTHORIZATION, access))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void adminReclaimsPaidMinutesOnceEvenWhenTheRespondentAlreadySpentThem() throws Exception {
+        UUID firstAdmin = member("ACTIVE");
+        UUID secondAdmin = member("ACTIVE");
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id IN (?, ?)", firstAdmin, secondAdmin);
+        UUID reporter = member("ACTIVE");
+        UUID respondent = member("ACTIVE");
+        createOwnerAccount(reporter);
+        long reportId = fileReport(reporter, respondent, 7, 3);
+        jdbcTemplate.update("UPDATE time_account SET balance = 2, bonus_balance = 5 WHERE user_id = ?", respondent);
+
+        String body = """
+                {"decision":"RECLAIM","explanation":"  대상 조건 불일치  "}
+                """;
+        List<MvcResult> results = runTogether(() -> decideReport(reportId, firstAdmin, body).andReturn(),
+                () -> decideReport(reportId, secondAdmin, body).andReturn());
+        assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
+        MvcResult success = results.stream().filter(result -> result.getResponse().getStatus() == 200)
+                .findFirst().orElseThrow();
+        String decision = success.getResponse().getContentAsString();
+        assertThat(JsonPath.<String>read(decision, "$.data.status")).isEqualTo("RECLAIMED");
+        assertThat(JsonPath.<String>read(decision, "$.data.processing.reclaimExplanation")).isEqualTo("대상 조건 불일치");
+        assertThat(JsonPath.<Integer>read(decision, "$.data.processing.reclaimedMinutes")).isEqualTo(5);
+        assertThat(jdbcTemplate.queryForObject("SELECT processed_by FROM report WHERE id = ?", UUID.class, reportId))
+                .isIn(firstAdmin, secondAdmin);
+        assertThat(jdbcTemplate.queryForObject("SELECT processed_at FROM report WHERE id = ?", OffsetDateTime.class, reportId))
+                .isNotNull();
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", reporter))
+                .containsEntry("balance", 5).containsEntry("bonus_balance", 0);
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", respondent))
+                .containsEntry("balance", -3).containsEntry("bonus_balance", 5);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT t.amount FROM time_transaction t JOIN time_transfer f ON f.id = t.time_transfer_id
+                JOIN report r ON r.survey_response_id = f.response_id
+                WHERE r.id = ? AND f.type = 'SURVEY_RESPONSE_RECLAIMED' ORDER BY t.amount
+                """, Integer.class, reportId)).containsExactly(-5, 5);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT s.status FROM survey_response s JOIN report r ON r.survey_response_id = s.id WHERE r.id = ?
+                """, String.class, reportId)).isEqualTo("CONFIRMED");
+    }
+
+    @Test
+    void adminRejectsWithoutMovingTimeAndCannotDecideAgain() throws Exception {
+        UUID admin = member("ACTIVE");
+        UUID reporter = member("ACTIVE");
+        UUID respondent = member("ACTIVE");
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        long reportId = fileReport(reporter, respondent);
+        String body = """
+                {"decision":"REJECT"}
+                """;
+        decideReport(reportId, reporter, body).andExpect(status().isForbidden());
+        decideReport(reportId, admin, "{}").andExpect(status().isBadRequest());
+        decideReport(Long.MAX_VALUE, admin, body).andExpect(status().isNotFound());
+        decideReport(reportId, admin, body).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.processing.processedAt").isString())
+                .andExpect(jsonPath("$.data.processing.returnedToReporter").value(false));
+        decideReport(reportId, admin, body).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("REPORT_ALREADY_PROCESSED"));
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT f.type FROM time_transfer f JOIN report r ON r.survey_response_id = f.response_id WHERE r.id = ?
+                """, String.class, reportId)).containsExactly("SURVEY_RESPONSE_CONFIRMED");
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?", Integer.class,
+                respondent)).isEqualTo(5);
+    }
+
+    @Test
+    void adminReclaimFailureRollsBackBalancesAndReportDecision() throws Exception {
+        UUID admin = member("ACTIVE");
+        UUID reporter = member("ACTIVE");
+        UUID respondent = member("ACTIVE");
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        createOwnerAccount(reporter);
+        long reportId = fileReport(reporter, respondent);
+        jdbcTemplate.update("UPDATE time_account SET balance = ? WHERE user_id = ?", Integer.MAX_VALUE, reporter);
+
+        decideReport(reportId, admin, """
+                {"decision":"RECLAIM"}
+                """).andExpect(status().isInternalServerError());
+
+        assertThat(jdbcTemplate.queryForMap("SELECT status, processed_at, processed_by FROM report WHERE id = ?", reportId))
+                .containsEntry("status", "PENDING_REVIEW")
+                .containsEntry("processed_at", null).containsEntry("processed_by", null);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?", Integer.class,
+                respondent)).isEqualTo(5);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?", Integer.class,
+                reporter)).isEqualTo(Integer.MAX_VALUE);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT f.type FROM time_transfer f JOIN report r ON r.survey_response_id = f.response_id WHERE r.id = ?
+                """, String.class, reportId)).containsExactly("SURVEY_RESPONSE_CONFIRMED");
     }
 
     @Test
@@ -1211,13 +1304,23 @@ class SurveyStartTest {
     }
 
     private long fileReport(UUID reporter, UUID respondent) throws Exception {
+        return fileReport(reporter, respondent, 10, 0);
+    }
+
+    private long fileReport(UUID reporter, UUID respondent, int balance, int bonus) throws Exception {
         long surveyId = survey(reporter, 2, 5);
-        reserve(surveyId, 10, 0);
+        reserve(surveyId, balance, bonus);
         long responseId = startSlot(surveyId, respondent);
         submit(surveyId, responseId, respondent).andExpect(status().isOk());
         MvcResult submitted = submitReport(surveyId, responseId, reporter, REPORT_BODY)
                 .andExpect(status().isCreated()).andReturn();
         return JsonPath.<Number>read(submitted.getResponse().getContentAsString(), "$.data.reportId").longValue();
+    }
+
+    private ResultActions decideReport(long reportId, UUID userId, String body) throws Exception {
+        return mvc.perform(post(ADMIN_REPORTS + "/{id}/decision", reportId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value())
+                .contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
     private long startSlot(long surveyId, UUID userId) throws Exception {

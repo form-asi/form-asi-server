@@ -16,6 +16,7 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.OrderBy;
 import jakarta.persistence.Table;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -55,6 +56,15 @@ public class Report extends BaseTimeEntity {
     @Column(name = "processed_by", nullable = true)
     private UUID processedBy;
 
+    @Column(name = "processed_at")
+    private Instant processedAt;
+
+    @Column(name = "canceled_at")
+    private Instant canceledAt;
+
+    @Column(name = "reclaim_explanation", length = 250)
+    private String reclaimExplanation;
+
     @OneToMany(mappedBy = "report", cascade = CascadeType.PERSIST)
     @OrderBy("id ASC")
     private List<ReportEvidence> evidence = new ArrayList<>();
@@ -71,6 +81,19 @@ public class Report extends BaseTimeEntity {
         return report;
     }
 
+    public void reclaim(UUID adminId, Instant now, @Nullable String explanation) {
+        this.status = Status.RECLAIMED;
+        this.processedBy = adminId;
+        this.processedAt = now;
+        this.reclaimExplanation = explanation;
+    }
+
+    public void reject(UUID adminId, Instant now) {
+        this.status = Status.REJECTED;
+        this.processedBy = adminId;
+        this.processedAt = now;
+    }
+
     @Schema(name = "ReportStatus", enumAsRef = true, description = """
             신고 처리 상태와 화면 표시 문구
 
@@ -79,7 +102,7 @@ public class Report extends BaseTimeEntity {
             - `REJECTED` 반려
             - `CANCELED` 신고 취소
 
-            현재 신고 접수는 `PENDING_REVIEW`를 저장합니다. 이후 상태는 운영진 처리 단계에서 사용합니다.
+            신고는 `PENDING_REVIEW`로 접수되고 운영진이 회수하거나 반려합니다.
             """)
     public enum Status {
         PENDING_REVIEW,

@@ -63,6 +63,35 @@ public class HelpTimeService {
         return recipient.getBalanceMinutes();
     }
 
+    @Transactional
+    public void reclaimSurveyResponse(SurveyResponse response) {
+        Integer minutes = response.getPaidMinutes();
+        if (minutes == null || minutes <= 0) {
+            throw new ApiException(ErrorCode.INTERNAL_SERVER_ERROR);
+        }
+
+        Survey survey = response.getSurvey();
+        UUID respondentId = response.getUser().getUserId();
+        UUID reporterId = survey.getUser().getUserId();
+        // 항상 계정 ID 순으로 잠가 서로의 응답을 회수하는 두 요청도 같은 순서로 잠근다.
+        List<TimeAccount> accounts = timeAccountRepository.findUsersForUpdate(List.of(respondentId, reporterId));
+        if (accounts.size() != 2) {
+            throw new ApiException(ErrorCode.INTERNAL_SERVER_ERROR);
+        }
+
+        boolean respondentIsFirst = accounts.getFirst().getUser().getUserId().equals(respondentId);
+        TimeAccount respondent = respondentIsFirst ? accounts.getFirst() : accounts.getLast();
+        TimeAccount reporter = respondentIsFirst ? accounts.getLast() : accounts.getFirst();
+        respondent.reclaimSurveyMinutes(minutes);
+        reporter.earnSurveyMinutes(minutes);
+
+        TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forReportReclaim(survey.getId(), response.getId()));
+        timeTransactionRepository.saveAll(List.of(
+                TimeTransaction.of(respondent, transfer, -minutes, 0),
+                TimeTransaction.of(reporter, transfer, minutes, 0)
+        ));
+    }
+
     public int refundSurveyReserve(Survey survey, @Nullable Long responseId, int minutes, Instant now) {
         UUID ownerId = survey.getUser().getUserId();
         TimeAccount reserve = timeAccountRepository.findForUpdateBySurvey_Id(survey.getId())
