@@ -5,6 +5,7 @@ import com.formasiserver.domain.auth.oauth.KakaoLoginHandler;
 import com.formasiserver.domain.auth.oauth.KakaoOAuth2UserService;
 import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
 import com.formasiserver.domain.auth.security.AuthProperties;
+import com.formasiserver.domain.user.entity.UserRole;
 import com.formasiserver.domain.user.repository.UserRepository;
 import com.formasiserver.global.exception.ErrorCode;
 import com.formasiserver.global.security.JwtAuthenticationFilter;
@@ -126,6 +127,7 @@ public class SecurityConfig {
                                 "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .requestMatchers(cookieRequests).permitAll()
+                        .requestMatchers("/api/v1/admin/**").hasRole(UserRole.ADMIN.name())
                         .requestMatchers(HttpMethod.GET, "/api/v1/users/me", "/api/v1/users/profile-options",
                                 "/api/v1/users/nickname-availability", "/api/v1/users/me/profile",
                                 "/api/v1/users/me/help-time").authenticated()
