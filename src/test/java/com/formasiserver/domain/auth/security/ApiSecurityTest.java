@@ -52,6 +52,7 @@ import org.springframework.web.bind.annotation.RestController;
 class ApiSecurityTest {
 
     private static final String ME = "/api/v1/users/me";
+    private static final String ADMIN_PROBE = "/api/v1/admin/probe";
     private static final String ORIGIN = "http://localhost:5173";
     private static final UUID USER_ID = UUID.fromString("0885b3b6-899d-4c28-bdcf-ba73d794cdca");
 
@@ -176,11 +177,30 @@ class ApiSecurityTest {
         verifyNoMoreInteractions(userRepository);
     }
 
-    @ParameterizedTest
-    @CsvSource({"ACTIVE, USER", "ACTIVE, ADMIN"})
-    void unlistedRoutesAreDeniedEvenForAnActiveMember(UserStatus userStatus, UserRole role) throws Exception {
-        member(userStatus, role);
-        mvc.perform(get("/api/v1/admin/probe").header(HttpHeaders.AUTHORIZATION, access()))
+    @Test
+    void adminRouteRequiresAuthentication() throws Exception {
+        mvc.perform(get(ADMIN_PROBE))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
+    }
+
+    @Test
+    void adminRouteUsesTheCurrentRoleWithTheSameAccessToken() throws Exception {
+        member(UserStatus.ACTIVE, UserRole.ADMIN);
+        String access = access();
+        mvc.perform(get(ADMIN_PROBE).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(USER_ID.toString()))
+                .andExpect(jsonPath("$.role").value("ADMIN"));
+
+        member(UserStatus.ACTIVE, UserRole.USER);
+        mvc.perform(get(ADMIN_PROBE).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+    }
+
+    @Test
+    void unlistedRoutesAreDeniedEvenForAnAdmin() throws Exception {
+        member(UserStatus.ACTIVE, UserRole.ADMIN);
+        mvc.perform(get("/api/v1/unlisted").header(HttpHeaders.AUTHORIZATION, access()))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
     }
 
@@ -226,7 +246,7 @@ class ApiSecurityTest {
     @RestController
     static class ProbeController {
 
-        @GetMapping("/api/v1/admin/probe")
+        @GetMapping(ADMIN_PROBE)
         public AuthenticatedUser principal(@AuthenticationPrincipal AuthenticatedUser user) {
             return user;
         }

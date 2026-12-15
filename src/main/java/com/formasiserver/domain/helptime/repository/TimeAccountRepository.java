@@ -2,10 +2,13 @@ package com.formasiserver.domain.helptime.repository;
 
 import com.formasiserver.domain.helptime.entity.TimeAccount;
 import jakarta.persistence.LockModeType;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface TimeAccountRepository extends JpaRepository<TimeAccount, Long> {
 
@@ -15,6 +18,10 @@ public interface TimeAccountRepository extends JpaRepository<TimeAccount, Long> 
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<TimeAccount> findForUpdateByUser_UserId(UUID userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select account from TimeAccount account where account.user.userId in :userIds order by account.id")
+    List<TimeAccount> findUsersForUpdate(@Param("userIds") List<UUID> userIds);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<TimeAccount> findForUpdateBySurvey_Id(long surveyId);

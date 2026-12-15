@@ -42,6 +42,9 @@ public class Survey extends BaseTimeEntity {
     @Column(name = "target_count", nullable = false)
     private int targetCount;
 
+    @Column(name = "initial_target_count", updatable = false)
+    private Integer initialTargetCount;
+
     @Column(name = "duration_minutes", nullable = false)
     private int durationMinutes;
 
@@ -96,6 +99,7 @@ public class Survey extends BaseTimeEntity {
         this.title = title;
         this.externalUrl = externalUrl;
         this.targetCount = targetCount;
+        this.initialTargetCount = targetCount;
         this.durationMinutes = durationMinutes;
         this.payMinutes = durationMinutes;
         this.status = SurveyStatus.OPEN;
