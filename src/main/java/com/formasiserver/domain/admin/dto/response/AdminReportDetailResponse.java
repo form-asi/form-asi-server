@@ -3,6 +3,7 @@ package com.formasiserver.domain.admin.dto.response;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Item;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
@@ -11,6 +12,12 @@ public record AdminReportDetailResponse(
         long responseId,
         @Nullable Instant submittedAt,
         int durationMinutes,
+        String externalUrl,
+        @Nullable Integer minAge,
+        @Nullable Integer maxAge,
+        Map<String, List<String>> targetConditions,
+        @Nullable String targetDescription,
+        @Nullable String rewardDescription,
         @Nullable Long actualDurationSeconds,
         @Nullable String reasonOther,
         @Nullable String details,
@@ -25,6 +32,7 @@ public record AdminReportDetailResponse(
 
     public record Processing(
             @Nullable UUID processedBy,
+            @Nullable String processedByNickname,
             @Nullable Instant processedAt,
             @Nullable Integer reclaimedMinutes,
             @Nullable String reclaimExplanation,

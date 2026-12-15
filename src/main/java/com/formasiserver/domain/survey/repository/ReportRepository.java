@@ -14,6 +14,12 @@ import org.springframework.data.repository.query.Param;
 
 public interface ReportRepository extends JpaRepository<Report, Long> {
 
+    String KEYWORD_MATCH = """
+            (:keyword = '' or locate(lower(:keyword), lower(survey.title)) > 0
+                or locate(lower(:keyword), lower(reporter.nickname)) > 0
+                or locate(lower(:keyword), lower(respondent.nickname)) > 0)
+            """;
+
     boolean existsBySurveyResponse_Id(long responseId);
 
     List<Report> findAllBySurveyResponse_Survey_Id(long surveyId);
@@ -30,11 +36,30 @@ public interface ReportRepository extends JpaRepository<Report, Long> {
             join fetch survey.user reporter
             join fetch response.user respondent
             where report.status in :statuses
-                and (:keyword = '' or locate(lower(:keyword), lower(survey.title)) > 0
-                    or locate(lower(:keyword), lower(reporter.nickname)) > 0
-                    or locate(lower(:keyword), lower(respondent.nickname)) > 0)
+                and
+            """ + KEYWORD_MATCH + """
             order by report.createdAt asc, report.id asc
             """)
     Slice<Report> findForReview(@Param("statuses") List<Status> statuses, @Param("keyword") String keyword,
             Pageable pageable);
+
+    @Query("""
+            select report.status as status, count(report) as reportCount
+            from Report report
+            join report.surveyResponse response
+            join response.survey survey
+            join survey.user reporter
+            join response.user respondent
+            where
+            """ + KEYWORD_MATCH + """
+            group by report.status
+            """)
+    List<StatusCount> countForReviewByStatus(@Param("keyword") String keyword);
+
+    interface StatusCount {
+
+        Status getStatus();
+
+        long getReportCount();
+    }
 }

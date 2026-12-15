@@ -300,13 +300,19 @@ class SurveyStartTest {
         long completed = fileReport(reporter, respondent);
         jdbcTemplate.update("UPDATE report SET created_at = TIMESTAMPTZ '2026-12-01 00:00:00Z' WHERE id IN (?, ?)",
                 first, second);
-        jdbcTemplate.update("UPDATE report SET status = 'REJECTED', processed_by = ? WHERE id = ?", admin, completed);
+        jdbcTemplate.update("""
+                UPDATE report SET status = 'REJECTED', processed_by = ?, created_at = TIMESTAMPTZ '2026-11-30 00:00:00Z'
+                WHERE id = ?
+                """, admin, completed);
         String access = "Bearer " + jwtProvider.issueAccessToken(admin).value();
 
         mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access)
                         .param("status", "PENDING_REVIEW").param("keyword", " FormWriter ").param("size", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].reportId").value(first))
+                .andExpect(jsonPath("$.data.counts.all").value(3))
+                .andExpect(jsonPath("$.data.counts.pendingReview").value(2))
+                .andExpect(jsonPath("$.data.counts.completed").value(1))
                 .andExpect(jsonPath("$.data.hasNext").value(true));
         mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access)
                         .param("status", "PENDING_REVIEW").param("keyword", "formreader").param("size", "1")
@@ -324,9 +330,18 @@ class SurveyStartTest {
                         .param("status", "COMPLETED").param("keyword", "formwriter"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].reportId").value(completed))
+                .andExpect(jsonPath("$.data.counts.all").value(3))
+                .andExpect(jsonPath("$.data.counts.pendingReview").value(2))
+                .andExpect(jsonPath("$.data.counts.completed").value(1));
+        mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access).param("keyword", "formwriter"))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].reportId").value(completed));
         mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access).param("keyword", "%"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").isEmpty());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").isEmpty())
+                .andExpect(jsonPath("$.data.counts.all").value(0))
+                .andExpect(jsonPath("$.data.counts.pendingReview").value(0))
+                .andExpect(jsonPath("$.data.counts.completed").value(0));
         mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access).param("size", "0"))
                 .andExpect(status().isBadRequest());
     }
@@ -336,8 +351,18 @@ class SurveyStartTest {
         UUID admin = member("ACTIVE");
         UUID reporter = member("ACTIVE");
         UUID respondent = member("ACTIVE");
-        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN', nickname = '운영진' WHERE user_id = ?", admin);
         long reportId = fileReport(reporter, respondent);
+        Long surveyId = jdbcTemplate.queryForObject("""
+                SELECT s.survey_id FROM survey_response s JOIN report r ON r.survey_response_id = s.id WHERE r.id = ?
+                """, Long.class, reportId);
+        jdbcTemplate.update("""
+                UPDATE survey SET min_age = 20, max_age = 29, reward_description = '커피 쿠폰 추첨' WHERE id = ?
+                """, surveyId);
+        jdbcTemplate.update("""
+                INSERT INTO survey_target_condition (survey_id, item, value, created_at, updated_at)
+                VALUES (?, 'REGION', 'SEOUL', now(), now())
+                """, surveyId);
         Instant expiresAt = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.SECONDS);
         Duration ttl = Duration.ofMinutes(5);
         when(screenshotStorage.presignView("evidence-1", ttl))
@@ -358,6 +383,12 @@ class SurveyStartTest {
                 .andExpect(jsonPath("$.data.report.status").value("PENDING_REVIEW"))
                 .andExpect(jsonPath("$.data.reasonOther").value("직접 입력한 사유"))
                 .andExpect(jsonPath("$.data.durationMinutes").value(5))
+                .andExpect(jsonPath("$.data.externalUrl").value("https://example.com/form"))
+                .andExpect(jsonPath("$.data.minAge").value(20))
+                .andExpect(jsonPath("$.data.maxAge").value(29))
+                .andExpect(jsonPath("$.data.targetConditions.REGION[0]").value("SEOUL"))
+                .andExpect(jsonPath("$.data.targetDescription").value("업무 도구를 사용해 본 분"))
+                .andExpect(jsonPath("$.data.rewardDescription").value("커피 쿠폰 추첨"))
                 .andExpect(jsonPath("$.data.reclaimableMinutes").value(5))
                 .andExpect(jsonPath("$.data.evidenceImages[0].url").value("https://example.com/evidence-1"))
                 .andExpect(jsonPath("$.data.evidenceImages[1].url").value("https://example.com/evidence-2"))
@@ -369,6 +400,7 @@ class SurveyStartTest {
         mvc.perform(get(ADMIN_REPORTS + "/{id}", reportId).header(HttpHeaders.AUTHORIZATION, access))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.processing.processedBy").value(admin.toString()))
+                .andExpect(jsonPath("$.data.processing.processedByNickname").value("운영진"))
                 .andExpect(jsonPath("$.data.processing.processedAt").isString())
                 .andExpect(jsonPath("$.data.processing.reclaimedMinutes").value(5))
                 .andExpect(jsonPath("$.data.processing.returnedToReporter").value(true));
@@ -422,7 +454,7 @@ class SurveyStartTest {
         UUID admin = member("ACTIVE");
         UUID reporter = member("ACTIVE");
         UUID respondent = member("ACTIVE");
-        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN', nickname = '처리운영진' WHERE user_id = ?", admin);
         long reportId = fileReport(reporter, respondent);
         String body = """
                 {"decision":"REJECT"}
@@ -432,6 +464,7 @@ class SurveyStartTest {
         decideReport(Long.MAX_VALUE, admin, body).andExpect(status().isNotFound());
         decideReport(reportId, admin, body).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.processing.processedByNickname").value("처리운영진"))
                 .andExpect(jsonPath("$.data.processing.processedAt").isString())
                 .andExpect(jsonPath("$.data.processing.returnedToReporter").value(false));
         decideReport(reportId, admin, body).andExpect(status().isConflict())

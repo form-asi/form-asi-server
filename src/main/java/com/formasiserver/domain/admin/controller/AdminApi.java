@@ -22,6 +22,7 @@ public interface AdminApi {
 
     @Operation(summary = "어드민 신고 목록 조회", description = """
             신고를 접수순으로 조회합니다. `all=true`이면 검색과 필터를 적용한 모든 행을 반환합니다.
+            탭별 건수에는 검색어를 적용하며, 현재 탭과 페이지에 관계없이 반환합니다.
             """)
     @ApiResponse(responseCode = "200", description = "신고 목록 조회 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", description = "필터 또는 페이징 값이 올바르지 않습니다.")

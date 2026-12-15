@@ -7,6 +7,7 @@ import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse.ImageAccess;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse.Processing;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
+import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Counts;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Item;
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.survey.entity.Report;
@@ -16,17 +17,24 @@ import com.formasiserver.domain.survey.entity.SurveyResponse;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
 import com.formasiserver.domain.survey.repository.ReportRepository;
+import com.formasiserver.domain.survey.repository.ReportRepository.StatusCount;
+import com.formasiserver.domain.survey.repository.SurveyTargetConditionRepository;
+import com.formasiserver.domain.survey.utils.SurveyTargetMatcher;
+import com.formasiserver.domain.user.entity.User;
+import com.formasiserver.domain.user.repository.UserRepository;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -37,24 +45,30 @@ public class AdminService {
     private static final List<Status> COMPLETED_STATUSES = List.of(Status.RECLAIMED, Status.REJECTED);
 
     private final ReportRepository reportRepository;
+    private final SurveyTargetConditionRepository targetConditionRepository;
+    private final UserRepository userRepository;
     private final SurveyScreenshotStorage screenshotStorage;
     private final HelpTimeService helpTimeService;
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public AdminReportListResponse findReports(AdminReportFilter filter, String keyword, Pageable pageable) {
         List<Status> statuses = switch (filter) {
             case ALL -> List.of(Status.values());
             case PENDING_REVIEW -> List.of(Status.PENDING_REVIEW);
             case COMPLETED -> COMPLETED_STATUSES;
         };
-        Slice<Item> reports = reportRepository.findForReview(statuses, keyword.strip(), pageable).map(this::toItem);
-        return new AdminReportListResponse(reports.getContent(), reports.hasNext());
+        String searchTerm = keyword.strip();
+        Slice<Item> reports = reportRepository.findForReview(statuses, searchTerm, pageable).map(this::toItem);
+        return new AdminReportListResponse(reports.getContent(), reports.hasNext(), countReports(searchTerm));
     }
 
     @Transactional(readOnly = true)
     public AdminReportDetailResponse findDetail(long reportId) {
         Report report = reportRepository.findById(reportId).orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
         SurveyResponse response = report.getSurveyResponse();
+        Survey survey = response.getSurvey();
+        Map<String, List<String>> targetConditions = SurveyTargetMatcher.restrictedConditions(
+                targetConditionRepository.findAllBySurvey_Id(survey.getId()));
         List<ImageAccess> evidence = report.getEvidence().stream()
                 .map(image -> signImage(image.getObjectKey()))
                 .toList();
@@ -62,8 +76,9 @@ public class AdminService {
         ImageAccess responseScreenshot = screenshotKey == null ? null : signImage(screenshotKey);
 
         return new AdminReportDetailResponse(toItem(report), response.getId(), response.getSubmittedAt(),
-                response.getSurvey().getDurationMinutes(), response.getActualDurationSeconds(), report.getReasonOther(),
-                report.getDetails(), evidence, responseScreenshot,
+                survey.getDurationMinutes(), survey.getExternalUrl(), survey.getMinAge(), survey.getMaxAge(),
+                targetConditions, survey.getTargetDescription(), survey.getRewardDescription(),
+                response.getActualDurationSeconds(), report.getReasonOther(), report.getDetails(), evidence, responseScreenshot,
                 report.getStatus() == Status.PENDING_REVIEW ? response.getPaidMinutes() : null,
                 COMPLETED_STATUSES.contains(report.getStatus()) ? toProcessing(report) : null);
     }
@@ -92,6 +107,21 @@ public class AdminService {
         return new AdminReportDecisionResponse(reportId, report.getStatus(), toProcessing(report));
     }
 
+    private Counts countReports(String keyword) {
+        long all = 0;
+        long pendingReview = 0;
+        long completed = 0;
+        for (StatusCount count : reportRepository.countForReviewByStatus(keyword)) {
+            all += count.getReportCount();
+            if (count.getStatus() == Status.PENDING_REVIEW) {
+                pendingReview = count.getReportCount();
+            } else if (COMPLETED_STATUSES.contains(count.getStatus())) {
+                completed += count.getReportCount();
+            }
+        }
+        return new Counts(all, pendingReview, completed);
+    }
+
     private Item toItem(Report report) {
         SurveyResponse response = report.getSurveyResponse();
         Survey survey = response.getSurvey();
@@ -101,7 +131,10 @@ public class AdminService {
 
     private Processing toProcessing(Report report) {
         boolean reclaimed = report.getStatus() == Status.RECLAIMED;
-        return new Processing(report.getProcessedBy(), report.getProcessedAt(),
+        UUID processedBy = report.getProcessedBy();
+        String processedByNickname = processedBy == null ? null
+                : userRepository.findById(processedBy).map(User::getNickname).orElse(null);
+        return new Processing(processedBy, processedByNickname, report.getProcessedAt(),
                 reclaimed ? report.getSurveyResponse().getPaidMinutes() : null, report.getReclaimExplanation(), reclaimed);
     }
 
