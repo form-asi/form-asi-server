@@ -65,6 +65,7 @@ class SurveyStartTest {
     private static final String SCREENSHOT = RECEIVED + "/{responseId}/screenshot";
     private static final String REPORT = RECEIVED + "/{responseId}/report";
     private static final String REPORT_UPLOAD = REPORT + "/uploads";
+    private static final String ADMIN_REPORTS = "/api/v1/admin/reports";
     private static final String CLOSE = "/api/v1/surveys/{surveyId}/close";
     private static final String TARGET_INCREASES = "/api/v1/surveys/{surveyId}/target-increases";
     private static final String OBJECT_KEY = "screenshot-key";
@@ -284,6 +285,108 @@ class SurveyStartTest {
         reportDetail(otherSurveyId, responseId, owner).andExpect(status().isNotFound());
         verify(screenshotStorage).presignView("evidence-1", evidenceUrlTtl);
         verify(screenshotStorage).presignView("evidence-2", evidenceUrlTtl);
+    }
+
+    @Test
+    void adminListsReportsInReceiptOrderAndCopiesAllMatchingRows() throws Exception {
+        UUID admin = member("ACTIVE");
+        UUID reporter = member("ACTIVE");
+        UUID respondent = member("ACTIVE");
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        jdbcTemplate.update("UPDATE users SET nickname = 'FormWriter' WHERE user_id = ?", reporter);
+        jdbcTemplate.update("UPDATE users SET nickname = 'FormReader' WHERE user_id = ?", respondent);
+        long first = fileReport(reporter, respondent);
+        long second = fileReport(reporter, respondent);
+        long completed = fileReport(reporter, respondent);
+        jdbcTemplate.update("UPDATE report SET created_at = TIMESTAMPTZ '2026-12-01 00:00:00Z' WHERE id IN (?, ?)",
+                first, second);
+        jdbcTemplate.update("UPDATE report SET status = 'REJECTED', processed_by = ? WHERE id = ?", admin, completed);
+        String access = "Bearer " + jwtProvider.issueAccessToken(admin).value();
+
+        mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access)
+                        .param("status", "PENDING_REVIEW").param("keyword", " FormWriter ").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].reportId").value(first))
+                .andExpect(jsonPath("$.data.hasNext").value(true));
+        mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access)
+                        .param("status", "PENDING_REVIEW").param("keyword", "formreader").param("size", "1")
+                        .param("page", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].reportId").value(second))
+                .andExpect(jsonPath("$.data.hasNext").value(false));
+        mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access)
+                        .param("status", "PENDING_REVIEW").param("keyword", "업무 도구 조사").param("size", "1")
+                        .param("all", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[*].reportId", Matchers.contains((int) first, (int) second)))
+                .andExpect(jsonPath("$.data.hasNext").value(false));
+        mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access)
+                        .param("status", "COMPLETED").param("keyword", "formwriter"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].reportId").value(completed));
+        mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access).param("keyword", "%"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").isEmpty());
+        mvc.perform(get(ADMIN_REPORTS).header(HttpHeaders.AUTHORIZATION, access).param("size", "0"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void adminOpensReportWithEvidenceAndResponseScreenshot() throws Exception {
+        UUID admin = member("ACTIVE");
+        UUID reporter = member("ACTIVE");
+        UUID respondent = member("ACTIVE");
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        long reportId = fileReport(reporter, respondent);
+        Instant expiresAt = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.SECONDS);
+        Duration ttl = Duration.ofMinutes(5);
+        when(screenshotStorage.presignView("evidence-1", ttl))
+                .thenReturn(new SignedRead("https://example.com/evidence-1", expiresAt));
+        when(screenshotStorage.presignView("evidence-2", ttl))
+                .thenReturn(new SignedRead("https://example.com/evidence-2", expiresAt));
+        when(screenshotStorage.presignView(OBJECT_KEY, ttl))
+                .thenReturn(new SignedRead("https://example.com/response-screenshot", expiresAt));
+
+        mvc.perform(get(ADMIN_REPORTS + "/{id}", reportId)).andExpect(status().isUnauthorized());
+        mvc.perform(get(ADMIN_REPORTS + "/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(reporter).value()))
+                .andExpect(status().isForbidden());
+        String access = "Bearer " + jwtProvider.issueAccessToken(admin).value();
+        mvc.perform(get(ADMIN_REPORTS + "/{id}", reportId).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.data.report.status").value("PENDING_REVIEW"))
+                .andExpect(jsonPath("$.data.reasonOther").value("직접 입력한 사유"))
+                .andExpect(jsonPath("$.data.durationMinutes").value(5))
+                .andExpect(jsonPath("$.data.reclaimableMinutes").value(5))
+                .andExpect(jsonPath("$.data.evidenceImages[0].url").value("https://example.com/evidence-1"))
+                .andExpect(jsonPath("$.data.evidenceImages[1].url").value("https://example.com/evidence-2"))
+                .andExpect(jsonPath("$.data.responseScreenshot.url").value("https://example.com/response-screenshot"))
+                .andExpect(jsonPath("$.data.responseScreenshot.expiresAt").value(expiresAt.toString()));
+
+        jdbcTemplate.update("UPDATE report SET status = 'RECLAIMED', processed_by = ?, updated_at = now() WHERE id = ?",
+                admin, reportId);
+        mvc.perform(get(ADMIN_REPORTS + "/{id}", reportId).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.processing.processedBy").value(admin.toString()))
+                .andExpect(jsonPath("$.data.processing.processedAt").isString())
+                .andExpect(jsonPath("$.data.processing.reclaimedMinutes").value(5))
+                .andExpect(jsonPath("$.data.processing.returnedToReporter").value(true));
+        mvc.perform(get(ADMIN_REPORTS + "/{id}", Long.MAX_VALUE).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void adminReportSwaggerDocumentsBothRoutesAndBearerAuthentication() throws Exception {
+        String listOperation = "$.paths['/api/v1/admin/reports'].get";
+        String detailOperation = "$.paths['/api/v1/admin/reports/{reportId}'].get";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(listOperation + ".tags[0]").value("Admin"))
+                .andExpect(jsonPath(listOperation + ".security[0].bearerAuth").isArray())
+                .andExpect(jsonPath(listOperation + ".parameters[?(@.name == 'all')].description")
+                        .value(Matchers.contains(Matchers.containsString("전체 복사"))))
+                .andExpect(jsonPath(detailOperation + ".summary").value("어드민 신고 상세 조회"))
+                .andExpect(jsonPath(detailOperation + ".responses['404'].description").value("신고를 찾을 수 없습니다."));
     }
 
     @Test
@@ -1105,6 +1208,16 @@ class SurveyStartTest {
     private ResultActions reportDetail(long surveyId, long responseId, UUID userId) throws Exception {
         return mvc.perform(get(REPORT, surveyId, responseId)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.issueAccessToken(userId).value()));
+    }
+
+    private long fileReport(UUID reporter, UUID respondent) throws Exception {
+        long surveyId = survey(reporter, 2, 5);
+        reserve(surveyId, 10, 0);
+        long responseId = startSlot(surveyId, respondent);
+        submit(surveyId, responseId, respondent).andExpect(status().isOk());
+        MvcResult submitted = submitReport(surveyId, responseId, reporter, REPORT_BODY)
+                .andExpect(status().isCreated()).andReturn();
+        return JsonPath.<Number>read(submitted.getResponse().getContentAsString(), "$.data.reportId").longValue();
     }
 
     private long startSlot(long surveyId, UUID userId) throws Exception {
