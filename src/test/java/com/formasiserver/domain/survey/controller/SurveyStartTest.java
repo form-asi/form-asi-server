@@ -989,6 +989,7 @@ class SurveyStartTest {
         UUID owner = member("ACTIVE");
         UUID other = member("ACTIVE");
         long surveyId = survey(owner, 2, 5);
+        jdbcTemplate.update("UPDATE survey SET initial_target_count = 2 WHERE id = ?", surveyId);
         reserve(surveyId, 10, 0);
         createOwnerAccount(owner);
         jdbcTemplate.update("UPDATE time_account SET balance = 20 WHERE user_id = ?", owner);
@@ -1013,6 +1014,8 @@ class SurveyStartTest {
                 .andExpect(jsonPath("$.data.balanceAfter").value(10));
         increaseTarget(surveyId, owner, 2, SurveyStatus.OPEN, 2, 10).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SURVEY_RECRUITMENT_CHANGED"));
+        assertThat(jdbcTemplate.queryForMap("SELECT target_count, initial_target_count FROM survey WHERE id = ?", surveyId))
+                .containsEntry("target_count", 4).containsEntry("initial_target_count", 2);
         assertThat(transferCount(surveyId)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE survey_id = ?",
                 Integer.class, surveyId)).isEqualTo(20);

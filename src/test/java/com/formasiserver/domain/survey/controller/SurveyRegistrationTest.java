@@ -82,8 +82,10 @@ class SurveyRegistrationTest {
                 .andReturn().getResponse();
         long surveyId = surveyId(response);
 
-        assertThat(jdbcTemplate.queryForMap("SELECT user_id, status FROM survey WHERE id = ?", surveyId))
-                .containsEntry("user_id", userId).containsEntry("status", "OPEN");
+        assertThat(jdbcTemplate.queryForMap("""
+                SELECT user_id, status, target_count, initial_target_count FROM survey WHERE id = ?
+                """, surveyId)).containsEntry("user_id", userId).containsEntry("status", "OPEN")
+                .containsEntry("target_count", 5).containsEntry("initial_target_count", 5);
         assertThat(jdbcTemplate.queryForMap("""
                 SELECT purpose, purpose_other, method, method_other FROM survey_purpose WHERE survey_id = ?
                 """, surveyId)).containsEntry("purpose", "OTHER").containsEntry("purpose_other", "업무 개선")
