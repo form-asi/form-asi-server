@@ -76,6 +76,7 @@ public record SurveyDetailResponse(
                     - `PROFILE_MISMATCH` 설문 대상 조건과 프로필이 일치하지 않음
                     - `NO_SLOT_AVAILABLE` 남은 자리 없음
                     - `START_REQUIRED` 인증 버튼을 누르면 “설문을 먼저 시작해 주세요” 안내만 표시
+                    - `SIGNUP_BENEFIT_ALREADY_GRANTED` 해당 계정의 가입 혜택 지급 이력 있음
                     """) @Nullable ActionReason reason
     ) {
 
@@ -94,6 +95,7 @@ public record SurveyDetailResponse(
         SURVEY_CLOSED,
         PROFILE_MISMATCH,
         NO_SLOT_AVAILABLE,
-        START_REQUIRED
+        START_REQUIRED,
+        SIGNUP_BENEFIT_ALREADY_GRANTED
     }
 }

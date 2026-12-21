@@ -8,6 +8,8 @@ import java.util.Optional;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -15,6 +17,14 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface SurveyRepository extends JpaRepository<Survey, Long>, SurveyQueryRepository {
+
+    @Query("""
+            select s from Survey s
+            where s.user.userId = :ownerId and s.surveyType in (SIGNUP_BENEFIT, CIRCULATION_SEED)
+                and (:keyword = '' or locate(lower(:keyword), lower(s.title)) > 0)
+            order by s.createdAt desc, s.id desc
+            """)
+    Slice<Survey> findSeedSurveys(@Param("ownerId") UUID ownerId, @Param("keyword") String keyword, Pageable pageable);
 
     @Query("""
             select s from Survey s
@@ -30,6 +40,9 @@ public interface SurveyRepository extends JpaRepository<Survey, Long>, SurveyQue
     @Query("""
             select s from Survey s
             where s.status = OPEN and s.user.userId <> :userId
+                and (s.surveyType <> SIGNUP_BENEFIT or not exists (
+                    select 1 from SignupBonus bonus where bonus.user.userId = :userId
+                ))
                 and not exists (
                     select 1 from SurveyHidden hidden
                     where hidden.user.userId = :userId and hidden.survey = s

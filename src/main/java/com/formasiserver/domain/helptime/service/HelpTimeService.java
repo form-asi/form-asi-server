@@ -2,6 +2,7 @@ package com.formasiserver.domain.helptime.service;
 
 import com.formasiserver.domain.helptime.dto.request.HelpTimeFilter;
 import com.formasiserver.domain.helptime.dto.response.HelpTimeHistoryResponse;
+import com.formasiserver.domain.helptime.entity.SignupBonus;
 import com.formasiserver.domain.helptime.entity.TimeAccount;
 import com.formasiserver.domain.helptime.entity.TimeTransaction;
 import com.formasiserver.domain.helptime.entity.TimeTransfer;
@@ -12,6 +13,7 @@ import com.formasiserver.domain.helptime.repository.TimeTransferRepository;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
 import com.formasiserver.domain.survey.entity.SurveyStatus;
+import com.formasiserver.domain.survey.entity.SurveyType;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import java.time.Instant;
@@ -35,32 +37,50 @@ public class HelpTimeService {
     @Transactional(readOnly = true)
     public HelpTimeHistoryResponse getHistory(UUID userId, HelpTimeFilter filter) {
         return timeAccountRepository.findByUser_UserId(userId)
-                .map(account -> new HelpTimeHistoryResponse(account.getBalanceMinutes(),
+                .map(account -> new HelpTimeHistoryResponse(visibleBalance(account, userId, Instant.now()),
                         timeTransactionRepository.findHistory(account.getId(), filter)))
                 .orElseGet(() -> new HelpTimeHistoryResponse(0, List.of()));
     }
 
     @Transactional(readOnly = true)
     public long getBalanceMinutes(UUID userId) {
-        return timeAccountRepository.findByUser_UserId(userId).map(TimeAccount::getBalanceMinutes).orElse(0L);
+        return timeAccountRepository.findByUser_UserId(userId)
+                .map(account -> visibleBalance(account, userId, Instant.now())).orElse(0L);
     }
 
-    public long payForSurveyResponse(SurveyResponse response) {
-        long surveyId = response.getSurvey().getId();
+    @Transactional(readOnly = true)
+    public boolean hasReceivedSignupBonus(UUID userId) {
+        return signupBonusRepository.existsByUser_UserId(userId);
+    }
+
+    public long payForSurveyResponse(SurveyResponse response, Instant confirmedAt) {
+        Survey survey = response.getSurvey();
+        long surveyId = survey.getId();
+        UUID userId = response.getUser().getUserId();
         TimeAccount reserve = timeAccountRepository.findForUpdateBySurvey_Id(surveyId)
                 .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
-        TimeAccount recipient = timeAccountRepository.findForUpdateByUser_UserId(response.getUser().getUserId())
+        TimeAccount recipient = timeAccountRepository.findForUpdateByUser_UserId(userId)
                 .orElseGet(() -> timeAccountRepository.save(TimeAccount.forUser(response.getUser())));
 
         int minutes = response.getPaidMinutes();
         int usedBonus = reserve.spendSurveyReserve(minutes);
-        recipient.earnSurveyMinutes(minutes);
-        TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forSurveyResponse(surveyId, response.getId()));
+        boolean signupBenefit = survey.getSurveyType() == SurveyType.SIGNUP_BENEFIT;
+        int bonusCredit = 0;
+        if (signupBenefit) {
+            signupBonusRepository.save(SignupBonus.grant(response.getUser(), minutes, confirmedAt));
+            recipient.restoreBonusMinutes(minutes);
+            bonusCredit = minutes;
+        } else {
+            recipient.earnSurveyMinutes(minutes);
+        }
+        TimeTransfer transfer = timeTransferRepository.save(signupBenefit
+                ? TimeTransfer.forSignupBonusGrant(surveyId, response.getId())
+                : TimeTransfer.forSurveyResponse(surveyId, response.getId()));
         timeTransactionRepository.saveAll(List.of(
                 TimeTransaction.of(reserve, transfer, usedBonus - minutes, -usedBonus),
-                TimeTransaction.of(recipient, transfer, minutes, 0)
+                TimeTransaction.of(recipient, transfer, minutes - bonusCredit, bonusCredit)
         ));
-        return recipient.getBalanceMinutes();
+        return signupBenefit ? recipient.getBalanceMinutes() : visibleBalance(recipient, userId, confirmedAt);
     }
 
     @Transactional
@@ -73,8 +93,7 @@ public class HelpTimeService {
         Survey survey = response.getSurvey();
         UUID respondentId = response.getUser().getUserId();
         UUID reporterId = survey.getUser().getUserId();
-        // 항상 계정 ID 순으로 잠가 서로의 응답을 회수하는 두 요청도 같은 순서로 잠근다.
-        List<TimeAccount> accounts = timeAccountRepository.findUsersForUpdate(List.of(respondentId, reporterId));
+        List<TimeAccount> accounts = timeAccountRepository.findUsersForUpdate(List.of(respondentId, reporterId), false);
         if (accounts.size() != 2) {
             throw new ApiException(ErrorCode.INTERNAL_SERVER_ERROR);
         }
@@ -82,41 +101,79 @@ public class HelpTimeService {
         boolean respondentIsFirst = accounts.getFirst().getUser().getUserId().equals(respondentId);
         TimeAccount respondent = respondentIsFirst ? accounts.getFirst() : accounts.getLast();
         TimeAccount reporter = respondentIsFirst ? accounts.getLast() : accounts.getFirst();
-        respondent.reclaimSurveyMinutes(minutes);
+        int bonus = survey.getSurveyType() == SurveyType.SIGNUP_BENEFIT
+                ? reclaimSignupBonus(respondent, respondentId, minutes, Instant.now()) : 0;
+        respondent.reclaimSurveyMinutes(minutes - bonus);
         reporter.earnSurveyMinutes(minutes);
 
         TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forReportReclaim(survey.getId(), response.getId()));
         timeTransactionRepository.saveAll(List.of(
-                TimeTransaction.of(respondent, transfer, -minutes, 0),
+                TimeTransaction.of(respondent, transfer, bonus - minutes, -bonus),
                 TimeTransaction.of(reporter, transfer, minutes, 0)
         ));
     }
 
+    private int reclaimSignupBonus(TimeAccount respondent, UUID userId, int minutes, Instant now) {
+        SignupBonus bonus = signupBonusRepository.findByUser_UserId(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+        if (!bonus.isUsableAt(now)) {
+            throw new ApiException(ErrorCode.REPORT_WINDOW_EXPIRED);
+        }
+        bonus.reclaim(now);
+        return respondent.removeBonusMinutes(minutes);
+    }
+
+    @Transactional
+    public void settleExpiredSignupBonus(UUID userId, Instant now) {
+        List<TimeAccount> accounts = timeAccountRepository.findUsersForUpdate(List.of(userId), true);
+        SignupBonus bonus = signupBonusRepository.findByUser_UserId(userId).orElse(null);
+        if (bonus == null || !bonus.isDueForExpiryAt(now)) {
+            return;
+        }
+
+        TimeAccount userAccount = findUserAccount(accounts, userId);
+        int minutes = userAccount.removeBonusMinutes(Math.max(0, userAccount.getBonusBalance()));
+        bonus.reclaim(now);
+        if (minutes == 0) {
+            return;
+        }
+        TimeAccount issuer = findIssuerAccount(accounts);
+        issuer.earnSurveyMinutes(minutes);
+        TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forSignupBonusExpiry());
+        timeTransactionRepository.saveAll(List.of(
+                TimeTransaction.of(userAccount, transfer, 0, -minutes),
+                TimeTransaction.of(issuer, transfer, minutes, 0)
+        ));
+    }
+
     public int refundSurveyReserve(Survey survey, @Nullable Long responseId, int minutes, Instant now) {
-        UUID ownerId = survey.getUser().getUserId();
         TimeAccount reserve = timeAccountRepository.findForUpdateBySurvey_Id(survey.getId())
                 .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
         int bonus = reserve.spendSurveyReserve(minutes);
-        int regular = minutes - bonus;
-        boolean restoreBonus = bonus > 0 && isBonusUsable(ownerId, now);
+        UUID ownerId = survey.getUser().getUserId();
+        // 다른 정산과 같은 순서로 계정을 잠근 뒤 혜택 상태를 확인한다.
+        List<TimeAccount> refundAccounts = timeAccountRepository.findUsersForUpdate(List.of(ownerId), bonus > 0);
+        SignupBonus signupBonus = bonus == 0 ? null : signupBonusRepository.findByUser_UserId(ownerId).orElse(null);
+        boolean restoreBonus = signupBonus != null && signupBonus.isUsableAt(now);
+        // 신고 회수 때 일반 잔액에서 이미 차감한 보관분은 일반 잔액으로 반환한다.
+        int revokedBonus = signupBonus != null && signupBonus.wasReclaimedBeforeExpiry() ? bonus : 0;
+        int regular = minutes - bonus + revokedBonus;
         int returnedBonus = restoreBonus ? bonus : 0;
-        var ownerAccount = timeAccountRepository.findForUpdateByUser_UserId(ownerId);
+        int expiredBonus = bonus - returnedBonus - revokedBonus;
 
         TimeTransfer transfer = timeTransferRepository.save(TimeTransfer.forSurveyCloseRefund(survey.getId(), responseId));
         List<TimeTransaction> entries = new ArrayList<>();
-        entries.add(TimeTransaction.of(reserve, transfer, -regular, -bonus));
+        entries.add(TimeTransaction.of(reserve, transfer, bonus - minutes, -bonus));
         if (regular + returnedBonus > 0) {
-            TimeAccount owner = ownerAccount
-                    .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+            TimeAccount owner = findUserAccount(refundAccounts, ownerId);
             owner.earnSurveyMinutes(regular);
             owner.restoreBonusMinutes(returnedBonus);
             entries.add(TimeTransaction.of(owner, transfer, regular, returnedBonus));
         }
-        if (bonus > returnedBonus) {
-            TimeAccount issuer = timeAccountRepository.findForUpdateByOwnerType("BONUS_ISSUER")
-                    .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
-            issuer.earnSurveyMinutes(bonus - returnedBonus);
-            entries.add(TimeTransaction.of(issuer, transfer, bonus - returnedBonus, 0));
+        if (expiredBonus > 0) {
+            TimeAccount issuer = findIssuerAccount(refundAccounts);
+            issuer.earnSurveyMinutes(expiredBonus);
+            entries.add(TimeTransaction.of(issuer, transfer, expiredBonus, 0));
         }
         timeTransactionRepository.saveAll(entries);
         return regular + returnedBonus;
@@ -124,7 +181,15 @@ public class HelpTimeService {
 
     @Transactional
     public long reserveForSurveyRegistration(Survey survey) {
-        int requiredMinutes = Math.multiplyExact(survey.getDurationMinutes(), survey.getTargetCount());
+        int requiredMinutes = Math.multiplyExact(survey.getPayMinutes(), survey.getTargetCount());
+        if (survey.isSeedSurvey()) {
+            TimeAccount issuer = lockBonusIssuer();
+            issuer.reclaimSurveyMinutes(requiredMinutes);
+            recordSurveyReservation(issuer, TimeAccount.forSurvey(survey), requiredMinutes, 0,
+                    TimeTransfer.forSurveyRegistration(survey.getId()));
+            return issuer.getBalanceMinutes();
+        }
+
         UUID userId = survey.getUser().getUserId();
         TimeAccount userAccount = timeAccountRepository.findForUpdateByUser_UserId(userId)
                 .orElseThrow(() -> insufficientHelpTimeForRegistration(requiredMinutes, 0));
@@ -141,7 +206,8 @@ public class HelpTimeService {
     public TargetIncreaseFunding quoteTargetIncrease(Survey survey, int fundingMinutes, int expiredRefundMinutes,
             Instant now) {
         UUID ownerId = survey.getUser().getUserId();
-        boolean bonusActive = isBonusUsable(ownerId, now);
+        SignupBonus bonus = signupBonusRepository.findByUser_UserId(ownerId).orElse(null);
+        boolean bonusActive = bonus != null && bonus.isUsableAt(now);
         long availableMinutes = timeAccountRepository.findByUser_UserId(ownerId)
                 .map(account -> account.getAvailableMinutes(bonusActive))
                 .orElse(0L);
@@ -152,7 +218,8 @@ public class HelpTimeService {
                 throw new ApiException(ErrorCode.INTERNAL_SERVER_ERROR);
             }
             long remainingReserve = reserve.getBalanceMinutes() - expiredRefundMinutes;
-            int expiredBonus = bonusActive ? 0 : Math.min(expiredRefundMinutes, reserve.getBonusBalance());
+            boolean refundToOwner = bonusActive || (bonus != null && bonus.wasReclaimedBeforeExpiry());
+            int expiredBonus = refundToOwner ? 0 : Math.min(expiredRefundMinutes, reserve.getBonusBalance());
             return new TargetIncreaseFunding(additionalReserveNeeded(fundingMinutes, remainingReserve),
                     availableMinutes + expiredRefundMinutes - expiredBonus);
         }
@@ -186,6 +253,29 @@ public class HelpTimeService {
 
     private boolean isBonusUsable(UUID ownerId, Instant now) {
         return signupBonusRepository.findByUser_UserId(ownerId).map(bonus -> bonus.isUsableAt(now)).orElse(false);
+    }
+
+    private long visibleBalance(TimeAccount account, UUID userId, Instant now) {
+        if (account.getBonusBalance() > 0
+                && signupBonusRepository.findByUser_UserId(userId).filter(bonus -> !bonus.isUsableAt(now)).isPresent()) {
+            return account.getAvailableMinutes(false);
+        }
+        return account.getBalanceMinutes();
+    }
+
+    private static TimeAccount findUserAccount(List<TimeAccount> accounts, UUID userId) {
+        return accounts.stream().filter(account -> account.getUser().getUserId().equals(userId))
+                .findFirst().orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+    }
+
+    private static TimeAccount findIssuerAccount(List<TimeAccount> accounts) {
+        return accounts.stream().filter(account -> "BONUS_ISSUER".equals(account.getOwnerType()))
+                .findFirst().orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+    }
+
+    private TimeAccount lockBonusIssuer() {
+        return timeAccountRepository.findForUpdateByOwnerType("BONUS_ISSUER")
+                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
     }
 
     private void recordSurveyReservation(TimeAccount userAccount, TimeAccount reserve, int requiredMinutes, int reservedBonus,

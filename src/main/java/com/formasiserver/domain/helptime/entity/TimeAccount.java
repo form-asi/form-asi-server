@@ -41,7 +41,7 @@ public class TimeAccount extends BaseTimeEntity {
     private String ownerType;
 
     @Column(nullable = false)
-    private int balance;
+    private long balance;
 
     @Column(name = "bonus_balance", nullable = false)
     private int bonusBalance;
@@ -61,7 +61,7 @@ public class TimeAccount extends BaseTimeEntity {
     }
 
     public long getBalanceMinutes() {
-        return (long) balance + bonusBalance;
+        return balance + bonusBalance;
     }
 
     public int spendSurveyReserve(int minutes) {
@@ -75,19 +75,30 @@ public class TimeAccount extends BaseTimeEntity {
     }
 
     public void earnSurveyMinutes(int minutes) {
-        balance = Math.addExact(balance, minutes);
+        adjustBalance(minutes);
     }
 
     public void reclaimSurveyMinutes(int minutes) {
-        balance = Math.subtractExact(balance, minutes);
+        adjustBalance(-(long) minutes);
+    }
+
+    private void adjustBalance(long delta) {
+        long updated = Math.addExact(balance, delta);
+        balance = "BONUS_ISSUER".equals(ownerType) ? updated : Math.toIntExact(updated);
     }
 
     public void restoreBonusMinutes(int minutes) {
         bonusBalance = Math.addExact(bonusBalance, minutes);
     }
 
+    public int removeBonusMinutes(int minutes) {
+        int removed = Math.min(minutes, Math.max(0, bonusBalance));
+        bonusBalance -= removed;
+        return removed;
+    }
+
     public long getAvailableMinutes(boolean bonusActive) {
-        return (long) balance + usableBonusBalance(bonusActive);
+        return balance + usableBonusBalance(bonusActive);
     }
 
     public OptionalInt tryReserveSurveyMinutes(int requiredMinutes, boolean bonusActive) {

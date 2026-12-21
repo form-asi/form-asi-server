@@ -436,9 +436,9 @@ class SurveyStartTest {
         assertThat(jdbcTemplate.queryForObject("SELECT processed_at FROM report WHERE id = ?", OffsetDateTime.class, reportId))
                 .isNotNull();
         assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", reporter))
-                .containsEntry("balance", 5).containsEntry("bonus_balance", 0);
+                .containsEntry("balance", 5L).containsEntry("bonus_balance", 0);
         assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", respondent))
-                .containsEntry("balance", -3).containsEntry("bonus_balance", 5);
+                .containsEntry("balance", -3L).containsEntry("bonus_balance", 5);
         assertThat(jdbcTemplate.queryForList("""
                 SELECT t.amount FROM time_transaction t JOIN time_transfer f ON f.id = t.time_transfer_id
                 JOIN report r ON r.survey_response_id = f.response_id
@@ -1169,7 +1169,7 @@ class SurveyStartTest {
         close(surveyId, owner).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.returnedMinutes").value(5));
         assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", owner))
-                .containsEntry("balance", 2).containsEntry("bonus_balance", 3);
+                .containsEntry("balance", 2L).containsEntry("bonus_balance", 3);
 
         long secondSurvey = survey(owner, 1, 5);
         reserve(secondSurvey, 3, 2);
@@ -1184,7 +1184,7 @@ class SurveyStartTest {
         closeRefundScheduler.settleExpiredSlots();
 
         assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?", owner))
-                .containsEntry("balance", 5).containsEntry("bonus_balance", 3);
+                .containsEntry("balance", 5L).containsEntry("bonus_balance", 3);
         assertThat(jdbcTemplate.queryForList("""
                 SELECT a.owner_type, t.amount, t.bonus_amount
                 FROM time_transaction t JOIN time_transfer f ON f.id = t.time_transfer_id
@@ -1194,6 +1194,60 @@ class SurveyStartTest {
                 Map.of("owner_type", "BONUS_ISSUER", "amount", 2, "bonus_amount", 0),
                 Map.of("owner_type", "SURVEY", "amount", -3, "bonus_amount", -2),
                 Map.of("owner_type", "USER", "amount", 3, "bonus_amount", 0));
+    }
+
+    @Test
+    void locksExpiredRefundAccountsInTheSameOrderAsASeedReclaim() throws Exception {
+        UUID owner = member("ACTIVE");
+        long surveyId = survey(owner, 1, 5);
+        createOwnerAccount(owner);
+        reserve(surveyId, 3, 2);
+
+        try (var reclaimConnection = jdbcTemplate.getDataSource().getConnection();
+                var executor = Executors.newSingleThreadExecutor()) {
+            reclaimConnection.setAutoCommit(false);
+            try (var statement = reclaimConnection.createStatement();
+                    var issuer = statement.executeQuery("""
+                            SELECT id, pg_backend_pid() FROM time_account
+                            WHERE owner_type = 'BONUS_ISSUER' FOR UPDATE
+                            """)) {
+                assertThat(issuer.next()).isTrue();
+                int reclaimPid = issuer.getInt(2);
+
+                var closing = executor.submit(() -> close(surveyId, owner)
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.returnedMinutes").value(3)));
+                try {
+                    boolean closeIsWaiting = false;
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (!closeIsWaiting && System.nanoTime() < deadline) {
+                        closeIsWaiting = Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                                SELECT EXISTS (
+                                    SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))
+                                )
+                                """, Boolean.class, reclaimPid));
+                        if (!closeIsWaiting) {
+                            Thread.sleep(20);
+                        }
+                    }
+                    assertThat(closeIsWaiting).isTrue();
+
+                    // A seed reclaim locks the issuer first, then the respondent. The refund must still be
+                    // waiting on the issuer without holding this respondent's account.
+                    try (var ownerLock = reclaimConnection.prepareStatement(
+                            "SELECT id FROM time_account WHERE user_id = ? FOR UPDATE NOWAIT")) {
+                        ownerLock.setObject(1, owner);
+                        try (var account = ownerLock.executeQuery()) {
+                            assertThat(account.next()).isTrue();
+                            assertThat(account.getLong(1)).isGreaterThan(issuer.getLong(1));
+                        }
+                    }
+                } finally {
+                    reclaimConnection.rollback();
+                }
+                closing.get(5, TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Test

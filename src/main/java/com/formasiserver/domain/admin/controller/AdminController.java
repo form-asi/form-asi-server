@@ -2,19 +2,26 @@ package com.formasiserver.domain.admin.controller;
 
 import com.formasiserver.domain.admin.dto.request.AdminReportDecisionRequest;
 import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
+import com.formasiserver.domain.admin.dto.request.AdminSeedResponseReclaimRequest;
+import com.formasiserver.domain.admin.dto.request.AdminSeedSurveyCreateRequest;
+import com.formasiserver.domain.admin.dto.request.AdminTablePageRequest;
 import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyCreateResponse;
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyListResponse;
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyResponsesResponse;
 import com.formasiserver.domain.admin.service.AdminService;
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
-import com.formasiserver.global.exception.ApiException;
-import com.formasiserver.global.exception.ErrorCode;
+import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
+import com.formasiserver.domain.survey.service.SurveyService;
 import com.formasiserver.global.response.BaseResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +30,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -31,6 +39,63 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminController implements AdminApi {
 
     private final AdminService adminService;
+    private final SurveyService surveyService;
+
+    @Override
+    @PostMapping("/seed-surveys")
+    @ResponseStatus(HttpStatus.CREATED)
+    public BaseResponse<AdminSeedSurveyCreateResponse> registerSeedSurvey(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @Valid @RequestBody AdminSeedSurveyCreateRequest request) {
+        var result = surveyService.registerSeedSurvey(principal.userId(), request.surveyType(), request.survey());
+        return BaseResponse.success(new AdminSeedSurveyCreateResponse(result.surveyId(), request.surveyType(),
+                result.status(), result.chargedMinutes(), result.balanceAfter()));
+    }
+
+    @Override
+    @GetMapping("/seed-surveys")
+    public ResponseEntity<BaseResponse<AdminSeedSurveyListResponse>> listSeedSurveys(
+            @RequestParam(name = "keyword", defaultValue = "") String keyword,
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", defaultValue = "20") int size,
+            @RequestParam(name = "all", defaultValue = "false") boolean all) {
+        Pageable pageable = new AdminTablePageRequest(page, size, all).toPageable();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(surveyService.findSeedSurveys(keyword, pageable)));
+    }
+
+    @Override
+    @PostMapping("/seed-surveys/{surveyId}/close")
+    public BaseResponse<SurveyCloseResponse> closeSeedSurvey(@AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("surveyId") long surveyId) {
+        return BaseResponse.success(surveyService.closeSeedSurvey(surveyId, principal.userId()));
+    }
+
+    @Override
+    @GetMapping("/seed-surveys/{surveyId}/responses")
+    public ResponseEntity<BaseResponse<AdminSeedSurveyResponsesResponse>> listSeedResponses(
+            @PathVariable("surveyId") long surveyId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(surveyService.findSeedResponses(surveyId)));
+    }
+
+    @Override
+    @GetMapping("/seed-surveys/{surveyId}/responses/{responseId}/screenshot")
+    public ResponseEntity<BaseResponse<SurveyScreenshotAccessResponse>> seedResponseScreenshot(
+            @PathVariable("surveyId") long surveyId, @PathVariable("responseId") long responseId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(surveyService.getSeedResponseScreenshot(surveyId, responseId)));
+    }
+
+    @Override
+    @PostMapping("/seed-surveys/{surveyId}/responses/{responseId}/reclaim")
+    public ResponseEntity<BaseResponse<AdminReportDecisionResponse>> reclaimSeedResponse(
+            @AuthenticationPrincipal AuthenticatedUser principal, @PathVariable("surveyId") long surveyId,
+            @PathVariable("responseId") long responseId, @Valid @RequestBody AdminSeedResponseReclaimRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(adminService.reclaimSeedResponse(surveyId, responseId, principal.userId(),
+                        request.reason())));
+    }
 
     @Override
     @GetMapping("/reports")
@@ -40,10 +105,7 @@ public class AdminController implements AdminApi {
             @RequestParam(name = "page", defaultValue = "0") int page,
             @RequestParam(name = "size", defaultValue = "20") int size,
             @RequestParam(name = "all", defaultValue = "false") boolean all) {
-        if (!all && (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE)) {
-            throw new ApiException(ErrorCode.INVALID_REQUEST);
-        }
-        Pageable pageable = all ? Pageable.unpaged() : PageRequest.of(page, size);
+        Pageable pageable = new AdminTablePageRequest(page, size, all).toPageable();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(BaseResponse.success(adminService.findReports(status, keyword, pageable)));
     }

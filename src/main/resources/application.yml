@@ -42,6 +42,10 @@ springdoc:
   swagger-ui:
     path: /api-docs
 
+help-time:
+  signup-bonus:
+    expiry-interval: ${SIGNUP_BONUS_EXPIRY_INTERVAL:1h}
+
 survey:
   close-refund:
     interval: ${SURVEY_CLOSE_REFUND_INTERVAL:1m}

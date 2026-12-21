@@ -1,11 +1,23 @@
 package com.formasiserver.domain.helptime.repository;
 
 import com.formasiserver.domain.helptime.entity.SignupBonus;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface SignupBonusRepository extends JpaRepository<SignupBonus, Long> {
 
     Optional<SignupBonus> findByUser_UserId(UUID userId);
+
+    boolean existsByUser_UserId(UUID userId);
+
+    @Query("""
+            select bonus.user.userId from SignupBonus bonus
+            where bonus.reclaimedAt is null and bonus.expiresAt <= :now
+            """)
+    List<UUID> findExpiredUserIds(@Param("now") Instant now);
 }

@@ -9,6 +9,7 @@ import com.formasiserver.domain.user.entity.User;
 import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import jakarta.persistence.EntityManager;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,8 @@ class HelpTimeReservationTest {
 
     @Autowired
     private HelpTimeService helpTimeService;
+    @Autowired
+    private SignupBonusExpiryScheduler signupBonusExpiryScheduler;
     @Autowired
     private EntityManager entityManager;
     @Autowired
@@ -57,12 +60,12 @@ class HelpTimeReservationTest {
                 """, survey.getId()))
                 .containsEntry("user_id", null)
                 .containsEntry("owner_type", "SURVEY")
-                .containsEntry("balance", regularReserved)
+                .containsEntry("balance", (long) regularReserved)
                 .containsEntry("bonus_balance", bonusReserved);
         assertThat(jdbcTemplate.queryForMap("""
                 SELECT balance, bonus_balance FROM time_account WHERE user_id = ?
                 """, userId))
-                .containsEntry("balance", regularBalance - regularReserved)
+                .containsEntry("balance", (long) regularBalance - regularReserved)
                 .containsEntry("bonus_balance", bonusBalance - bonusReserved);
 
         List<LedgerEntry> entries = jdbcTemplate.query("""
@@ -99,11 +102,47 @@ class HelpTimeReservationTest {
                 });
         assertThat(jdbcTemplate.queryForMap("""
                 SELECT balance, bonus_balance FROM time_account WHERE user_id = ?
-                """, userId)).containsEntry("balance", 40).containsEntry("bonus_balance", 20);
+                """, userId)).containsEntry("balance", 40L).containsEntry("bonus_balance", 20);
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM time_account WHERE survey_id = ?",
                 Long.class, survey.getId())).isZero();
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM time_transfer WHERE survey_id = ?",
                 Long.class, survey.getId())).isZero();
+    }
+
+    @Test
+    void expiresUnspentBonusOnceAndReturnsExpiredSurveyReserveToIssuer() {
+        Survey survey = createSurvey();
+        UUID userId = survey.getUser().getUserId();
+        insertUserAccount(userId, 20, 65);
+        insertBonus(userId, 65, "ACTIVE");
+        long issuerBefore = issuerBalance();
+        helpTimeService.reserveForSurveyRegistration(survey);
+        entityManager.flush();
+        entityManager.clear();
+        jdbcTemplate.update("UPDATE signup_bonus SET expires_at = now() WHERE user_id = ?", userId);
+
+        assertThat(helpTimeService.getBalanceMinutes(userId)).isEqualTo(20);
+        Instant now = Instant.now();
+        signupBonusExpiryScheduler.settleExpiredBonuses();
+        signupBonusExpiryScheduler.settleExpiredBonuses();
+        entityManager.flush();
+        assertThat(issuerBalance()).isEqualTo(issuerBefore + 15);
+        assertThat(helpTimeService.getHistory(userId, HelpTimeFilter.SPENT).items()).anySatisfy(item -> {
+            assertThat(item.reason()).isEqualTo("SIGNUP_BONUS_EXPIRED");
+            assertThat(item.changeMinutes()).isEqualTo(-15);
+        });
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM time_transaction t
+                JOIN time_transfer f ON f.id = t.time_transfer_id JOIN time_account a ON a.id = t.time_account_id
+                WHERE a.user_id = ? AND f.type = 'SIGNUP_BONUS_EXPIRED'
+                """, Long.class, userId)).isEqualTo(1);
+
+        assertThat(helpTimeService.refundSurveyReserve(entityManager.find(Survey.class, survey.getId()), null, 50, now))
+                .isZero();
+        entityManager.flush();
+        assertThat(issuerBalance()).isEqualTo(issuerBefore + 65);
+        assertThat(helpTimeService.getBalanceMinutes(userId)).isEqualTo(20);
+        assertThat(helpTimeService.hasReceivedSignupBonus(userId)).isTrue();
     }
 
     @Test
@@ -119,6 +158,11 @@ class HelpTimeReservationTest {
                 """, survey.getId());
 
         assertThat(inserted).isZero();
+    }
+
+    private long issuerBalance() {
+        return jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE owner_type = 'BONUS_ISSUER'",
+                Long.class);
     }
 
     private Survey createSurvey() {

@@ -14,6 +14,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
@@ -32,6 +33,16 @@ public class Survey extends BaseTimeEntity {
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
+
+    @Column(name = "registered_by", updatable = false)
+    private UUID registeredBy;
+
+    @Column(name = "closed_by")
+    private UUID closedBy;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "survey_type", nullable = false, updatable = false, length = 20)
+    private SurveyType surveyType;
 
     @Column(nullable = false, length = 100)
     private String title;
@@ -86,16 +97,32 @@ public class Survey extends BaseTimeEntity {
         this.closedAt = now;
     }
 
+    public void closeAsAdmin(UUID adminId, Instant now) {
+        closeEarly(now);
+        this.closedBy = adminId;
+    }
+
     public void increaseTarget(int targetCount) {
         this.targetCount = targetCount;
         this.status = SurveyStatus.OPEN;
         this.closedAt = null;
     }
 
+    public boolean isSeedSurvey() {
+        return surveyType != SurveyType.GENERAL;
+    }
+
+    public boolean isOwnedBy(UUID userId) {
+        return user.getUserId().equals(userId);
+    }
+
     @Builder
-    private Survey(User user, String title, String externalUrl, int targetCount, int durationMinutes,
-            String targetDescription, String rewardDescription, String introduction, Integer minAge, Integer maxAge) {
+    private Survey(User user, UUID registeredBy, SurveyType surveyType, String title,
+            String externalUrl, int targetCount, int durationMinutes, String targetDescription, String rewardDescription,
+            String introduction, Integer minAge, Integer maxAge) {
         this.user = user;
+        this.registeredBy = registeredBy;
+        this.surveyType = surveyType == null ? SurveyType.GENERAL : surveyType;
         this.title = title;
         this.externalUrl = externalUrl;
         this.targetCount = targetCount;

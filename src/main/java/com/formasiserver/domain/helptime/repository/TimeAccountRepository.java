@@ -20,8 +20,13 @@ public interface TimeAccountRepository extends JpaRepository<TimeAccount, Long> 
     Optional<TimeAccount> findForUpdateByUser_UserId(UUID userId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select account from TimeAccount account where account.user.userId in :userIds order by account.id")
-    List<TimeAccount> findUsersForUpdate(@Param("userIds") List<UUID> userIds);
+    @Query("""
+            select account from TimeAccount account
+            where account.user.userId in :userIds or (:includeBonusIssuer = true and account.ownerType = 'BONUS_ISSUER')
+            order by account.id
+            """)
+    List<TimeAccount> findUsersForUpdate(@Param("userIds") List<UUID> userIds,
+            @Param("includeBonusIssuer") boolean includeBonusIssuer);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<TimeAccount> findForUpdateBySurvey_Id(long surveyId);

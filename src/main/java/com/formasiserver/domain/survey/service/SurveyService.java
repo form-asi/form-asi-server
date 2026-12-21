@@ -1,5 +1,7 @@
 package com.formasiserver.domain.survey.service;
 
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyListResponse;
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyResponsesResponse;
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.helptime.service.HelpTimeService.TargetIncreaseFunding;
 import com.formasiserver.domain.survey.dto.request.MySurveyResponseFilter;
@@ -41,6 +43,7 @@ import com.formasiserver.domain.survey.entity.SurveyPurpose;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
 import com.formasiserver.domain.survey.entity.SurveyResponseStatus;
 import com.formasiserver.domain.survey.entity.SurveyStatus;
+import com.formasiserver.domain.survey.entity.SurveyType;
 import com.formasiserver.domain.survey.entity.SurveyTargetCondition;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
@@ -83,6 +86,8 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.jspecify.annotations.Nullable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -296,6 +301,18 @@ public class SurveyService {
         requireActiveUser(userId);
         Survey survey = surveyRepository.findForUpdateByIdAndUser_UserId(surveyId, userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        return closeEarly(survey, null);
+    }
+
+    @Transactional
+    public SurveyCloseResponse closeSeedSurvey(long surveyId, UUID adminId) {
+        Survey survey = surveyRepository.findForUpdateByIdAndUser_UserId(surveyId, requireBonusIssuer().getUserId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        return closeEarly(survey, adminId);
+    }
+
+    private SurveyCloseResponse closeEarly(Survey survey, @Nullable UUID adminId) {
+        long surveyId = survey.getId();
         Instant now = Instant.now();
         SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
         if (seats.status() != SurveyStatus.OPEN) {
@@ -307,7 +324,11 @@ public class SurveyService {
         int unusedMinutes = Math.toIntExact(seats.remaining() * survey.getPayMinutes());
         int returnedMinutes = unusedMinutes == 0 ? 0
                 : helpTimeService.refundSurveyReserve(survey, null, unusedMinutes, now);
-        survey.closeEarly(now);
+        if (adminId == null) {
+            survey.closeEarly(now);
+        } else {
+            survey.closeAsAdmin(adminId, now);
+        }
         return new SurveyCloseResponse(surveyId, survey.getStatus(), now, returnedMinutes,
                 Math.toIntExact(seats.inProgress() * survey.getPayMinutes()));
     }
@@ -397,6 +418,44 @@ public class SurveyService {
         requireActiveUser(userId);
         Survey survey = surveyRepository.findByIdAndUser_UserId(surveyId, userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        return findReceivedResponses(survey);
+    }
+
+    @Transactional
+    public AdminSeedSurveyResponsesResponse findSeedResponses(long surveyId) {
+        Survey survey = surveyRepository.findByIdAndUser_UserId(surveyId, requireBonusIssuer().getUserId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        return new AdminSeedSurveyResponsesResponse(survey.getRegisteredBy(), survey.getCreatedAt(),
+                survey.getClosedBy(), survey.getClosedAt(), findReceivedResponses(survey));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public AdminSeedSurveyListResponse findSeedSurveys(String keyword, Pageable pageable) {
+        Slice<Survey> page = surveyRepository.findSeedSurveys(requireBonusIssuer().getUserId(), keyword.strip(), pageable);
+        List<Long> surveyIds = page.getContent().stream().map(Survey::getId).toList();
+        if (surveyIds.isEmpty()) {
+            return new AdminSeedSurveyListResponse(List.of(), false);
+        }
+
+        Map<Long, List<StatusCount>> counts = recruitmentCounts(surveyIds, Instant.now());
+        Map<Long, List<SurveyTargetCondition>> conditions = targetConditionRepository.findAllBySurvey_IdIn(surveyIds)
+                .stream().collect(Collectors.groupingBy(condition -> condition.getSurvey().getId()));
+        List<AdminSeedSurveyListResponse.Item> items = page.getContent().stream().map(survey -> {
+            long surveyId = survey.getId();
+            SurveyRecruitment recruitment = SurveyRecruitment.from(survey, counts.getOrDefault(surveyId, List.of()));
+            var target = new AdminSeedSurveyListResponse.Target(survey.getMinAge(), survey.getMaxAge(),
+                    SurveyTargetMatcher.restrictedConditions(conditions.getOrDefault(surveyId, List.of())),
+                    survey.getTargetDescription());
+            return new AdminSeedSurveyListResponse.Item(surveyId, survey.getSurveyType(),
+                    survey.getCreatedAt().atZone(KOREA_ZONE).toOffsetDateTime(), survey.getTitle(), survey.getExternalUrl(),
+                    survey.getDurationMinutes(), target, survey.getTargetCount(), recruitment.confirmed(),
+                    recruitment.inProgress());
+        }).toList();
+        return new AdminSeedSurveyListResponse(items, page.hasNext());
+    }
+
+    private ReceivedSurveyResponsesResponse findReceivedResponses(Survey survey) {
+        long surveyId = survey.getId();
         Instant now = Instant.now();
         Instant lastViewedResponseSubmittedAt = survey.getLastViewedResponseSubmittedAt();
         SurveyRecruitment seats = SurveyRecruitment.from(survey, responseRepository.countRecruitmentByStatus(surveyId, now));
@@ -415,12 +474,22 @@ public class SurveyService {
     @Transactional(readOnly = true)
     public SurveyScreenshotAccessResponse getReceivedResponseScreenshot(UUID userId, long surveyId, long responseId) {
         SurveyResponse response = requireOwnedConfirmedResponse(userId, surveyId, responseId);
+        return getReceivedResponseScreenshot(response);
+    }
+
+    @Transactional(readOnly = true)
+    public SurveyScreenshotAccessResponse getSeedResponseScreenshot(long surveyId, long responseId) {
+        UUID issuerId = requireBonusIssuer().getUserId();
+        return getReceivedResponseScreenshot(findOwnedConfirmedResponse(issuerId, surveyId, responseId));
+    }
+
+    private SurveyScreenshotAccessResponse getReceivedResponseScreenshot(SurveyResponse response) {
         Duration ttl = screenshotReadTtl(response);
         if (ttl.isZero()) {
             throw new ApiException(ErrorCode.NOT_FOUND);
         }
         SignedRead view = screenshotStorage.presignView(response.getScreenshotKey(), ttl);
-        SignedRead download = screenshotStorage.presignDownload(response.getScreenshotKey(), ttl, responseId);
+        SignedRead download = screenshotStorage.presignDownload(response.getScreenshotKey(), ttl, response.getId());
         Instant expiresAt = view.expiresAt().isBefore(download.expiresAt()) ? view.expiresAt() : download.expiresAt();
         return new SurveyScreenshotAccessResponse(view.url(), download.url(), expiresAt);
     }
@@ -470,8 +539,17 @@ public class SurveyService {
     }
 
     private SurveyResponse requireReportableResponse(UUID userId, long surveyId, long responseId) {
-        SurveyResponse response = requireOwnedConfirmedResponse(userId, surveyId, responseId);
-        if (reportRepository.existsBySurveyResponse_Id(responseId)) {
+        return requireReportableResponse(requireOwnedConfirmedResponse(userId, surveyId, responseId));
+    }
+
+    public SurveyResponse lockReportableSeedResponse(long surveyId, long responseId) {
+        surveyRepository.findForUpdateByIdAndUser_UserId(surveyId, requireBonusIssuer().getUserId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        return requireReportableResponse(findConfirmedResponse(surveyId, responseId));
+    }
+
+    private SurveyResponse requireReportableResponse(SurveyResponse response) {
+        if (reportRepository.existsBySurveyResponse_Id(response.getId())) {
             throw new ApiException(ErrorCode.RESPONSE_ALREADY_REPORTED);
         }
         if (!isWithinReportWindow(response.getSubmittedAt(), Instant.now())) {
@@ -486,19 +564,43 @@ public class SurveyService {
 
     private SurveyResponse requireOwnedConfirmedResponse(UUID userId, long surveyId, long responseId) {
         requireActiveUser(userId);
+        return findOwnedConfirmedResponse(userId, surveyId, responseId);
+    }
+
+    private SurveyResponse findOwnedConfirmedResponse(UUID userId, long surveyId, long responseId) {
         surveyRepository.findByIdAndUser_UserId(surveyId, userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        return findConfirmedResponse(surveyId, responseId);
+    }
+
+    private SurveyResponse findConfirmedResponse(long surveyId, long responseId) {
         return responseRepository.findByIdAndSurvey_IdAndStatus(responseId, surveyId, SurveyResponseStatus.CONFIRMED)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
     }
 
     @Transactional
     public SurveyCreateResponse register(UUID userId, SurveyCreateRequest request) {
-        User user = requireActiveUser(userId);
+        return register(Survey.builder().user(requireActiveUser(userId)).surveyType(SurveyType.GENERAL), request);
+    }
+
+    @Transactional
+    public SurveyCreateResponse registerSeedSurvey(UUID adminId, SurveyType surveyType, SurveyCreateRequest request) {
+        if (surveyType == null || surveyType == SurveyType.GENERAL) {
+            throw ApiException.withMessage(ErrorCode.INVALID_REQUEST, "가입 혜택용 또는 순환용 시드 설문을 선택해주세요.");
+        }
+        User owner = requireBonusIssuer();
+        return register(Survey.builder().user(owner).registeredBy(adminId).surveyType(surveyType), request);
+    }
+
+    private User requireBonusIssuer() {
+        return userRepository.findBonusIssuer()
+                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_SERVER_ERROR));
+    }
+
+    private SurveyCreateResponse register(Survey.SurveyBuilder builder, SurveyCreateRequest request) {
         SurveyCreateRequestValidator.validate(request);
 
-        Survey survey = surveyRepository.save(Survey.builder()
-                .user(user)
+        Survey survey = surveyRepository.save(builder
                 .title(request.title())
                 .externalUrl(request.externalUrl())
                 .targetCount(request.targetCount())
@@ -518,7 +620,7 @@ public class SurveyService {
                     .toList());
         }
 
-        int chargedMinutes = Math.multiplyExact(survey.getDurationMinutes(), survey.getTargetCount());
+        int chargedMinutes = Math.multiplyExact(survey.getPayMinutes(), survey.getTargetCount());
         long balanceAfter = helpTimeService.reserveForSurveyRegistration(survey);
         return new SurveyCreateResponse(survey.getId(), survey.getStatus(), chargedMinutes, balanceAfter);
     }
@@ -538,8 +640,10 @@ public class SurveyService {
         Recruitment recruitment = seats.toResponse(survey.getTargetCount());
         SurveyResponse response = findOwnResponse(surveyId, userId, now).orElse(null);
         OwnResponse ownResponse = response == null ? null : new OwnResponse(response.getId(), response.statusAt(now));
-        boolean ownSurvey = survey.getUser().getUserId().equals(userId);
-        Action startAction = startAction(ownSurvey, seats.status(), matched, seats.remaining(), ownResponse);
+        boolean ownSurvey = survey.isOwnedBy(userId);
+        Action startAction = hasReceivedSignupBenefit(survey, userId)
+                ? Action.disabled(ActionReason.SIGNUP_BENEFIT_ALREADY_GRANTED)
+                : startAction(ownSurvey, seats.status(), matched, seats.remaining(), ownResponse);
         Action certificationAction = certificationAction(seats, startAction, response, ownResponse);
 
         return new SurveyDetailResponse(surveyId, survey.getTitle(), survey.getCreatedAt(), survey.getDurationMinutes(),
@@ -555,7 +659,8 @@ public class SurveyService {
         UserProfileResponse profile = userService.getMyProfile(userId);
         Survey survey = surveyRepository.findForUpdateById(surveyId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
-        if (survey.getUser().getUserId().equals(userId)) {
+        requireSignupBenefitEligibility(survey, userId);
+        if (survey.isOwnedBy(userId)) {
             throw new ApiException(ErrorCode.OWN_SURVEY);
         }
         if (responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
@@ -601,6 +706,7 @@ public class SurveyService {
         requireActiveUser(userId);
         SurveyResponse response = responseRepository.findByIdAndSurvey_IdAndUser_UserId(responseId, surveyId, userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        requireSignupBenefitEligibility(response.getSurvey(), userId);
         if (responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
                 surveyId, userId, SurveyResponseStatus.CONFIRMED).isPresent()) {
             throw new ApiException(ErrorCode.ALREADY_RESPONDED);
@@ -623,6 +729,7 @@ public class SurveyService {
         if (response.getSubmittedAt() != null) {
             return submissionResult(response, helpTimeService.getBalanceMinutes(userId));
         }
+        requireSignupBenefitEligibility(survey, userId);
         if (responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
                 surveyId, userId, SurveyResponseStatus.CONFIRMED).isPresent()) {
             throw new ApiException(ErrorCode.ALREADY_RESPONDED);
@@ -644,7 +751,7 @@ public class SurveyService {
                     surveyId, userId, SurveyResponseStatus.IN_PROGRESS, now).ifPresent(SurveyResponse::release);
         }
         response.finish(now, request.objectKey(), request.perceivedDuration(), true);
-        long balance = helpTimeService.payForSurveyResponse(response);
+        long balance = helpTimeService.payForSurveyResponse(response, now);
         if (seats.status() == SurveyStatus.OPEN && seats.confirmed() + 1 == survey.getTargetCount()) {
             survey.reachGoal(now);
         }
@@ -764,12 +871,23 @@ public class SurveyService {
 
     private static Action certificationAction(SurveyRecruitment seats, Action startAction,
             @Nullable SurveyResponse response, @Nullable OwnResponse ownResponse) {
-        if (startAction.reason() == ActionReason.OWN_SURVEY || startAction.reason() == ActionReason.ALREADY_RESPONDED) {
+        if (startAction.reason() == ActionReason.OWN_SURVEY || startAction.reason() == ActionReason.ALREADY_RESPONDED
+                || startAction.reason() == ActionReason.SIGNUP_BENEFIT_ALREADY_GRANTED) {
             return startAction;
         }
         if (response != null && ownResponse != null && seats.canCertify(response, ownResponse.status())) {
             return Action.available();
         }
         return startAction.enabled() ? new Action(true, ActionReason.START_REQUIRED) : startAction;
+    }
+
+    private boolean hasReceivedSignupBenefit(Survey survey, UUID userId) {
+        return survey.getSurveyType() == SurveyType.SIGNUP_BENEFIT && helpTimeService.hasReceivedSignupBonus(userId);
+    }
+
+    private void requireSignupBenefitEligibility(Survey survey, UUID userId) {
+        if (hasReceivedSignupBenefit(survey, userId)) {
+            throw new ApiException(ErrorCode.SIGNUP_BENEFIT_ALREADY_GRANTED);
+        }
     }
 }
