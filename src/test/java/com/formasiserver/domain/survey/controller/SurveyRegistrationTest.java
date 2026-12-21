@@ -18,6 +18,8 @@ import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
 import com.formasiserver.domain.survey.repository.SurveyRepository;
 import com.formasiserver.domain.survey.service.SurveyService;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -108,6 +110,7 @@ class SurveyRegistrationTest {
                         userId);
             }
             jdbcTemplate.update("DELETE FROM survey WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM signup_bonus WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM time_account WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM user_profile WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM users WHERE user_id = ?", userId);
@@ -147,11 +150,7 @@ class SurveyRegistrationTest {
 
         mvc.perform(get(SURVEYS + "/{id}", benefit).header(HttpHeaders.AUTHORIZATION, access))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.startAction.enabled").value(false))
-                .andExpect(jsonPath("$.data.startAction.reason").value("SIGNUP_BENEFIT_UNAVAILABLE"));
-        mvc.perform(post(SURVEYS + "/{id}/responses/start", benefit).header(HttpHeaders.AUTHORIZATION, access))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("SIGNUP_BENEFIT_UNAVAILABLE"));
+                .andExpect(jsonPath("$.data.startAction.enabled").value(true));
 
         mvc.perform(post("/api/v1/admin/seed-surveys/{id}/close", ordinary)
                         .header(HttpHeaders.AUTHORIZATION, access))
@@ -182,7 +181,138 @@ class SurveyRegistrationTest {
     }
 
     @Test
-    void adminsCanInspectAndReclaimSeedResponsesUnderTheirOwnIdentity() throws Exception {
+    void grantsSignupBonusOnceAcrossConcurrentSurveysAndSubmitRetries() throws Exception {
+        UUID admin = member("ACTIVE", null);
+        UUID respondent = member("ACTIVE", null);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        matchingProfile(respondent);
+        long issuerBefore = issuerBalance();
+        long firstSurvey = registerSeed(access(admin), "SIGNUP_BENEFIT", issuerBefore - 50);
+        long secondSurvey = registerSeed(access(admin), "SIGNUP_BENEFIT", issuerBefore - 100);
+        String access = access(respondent);
+        long firstResponse = startResponse(firstSurvey, access);
+        long secondResponse = startResponse(secondSurvey, access);
+
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return mvc.perform(submitResponse(firstSurvey, firstResponse, access)).andReturn().getResponse();
+            });
+            var second = executor.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return mvc.perform(submitResponse(secondSurvey, secondResponse, access)).andReturn().getResponse();
+            });
+            var firstResult = first.get(10, TimeUnit.SECONDS);
+            var secondResult = second.get(10, TimeUnit.SECONDS);
+            assertThat(List.of(firstResult.getStatus(), secondResult.getStatus())).containsExactlyInAnyOrder(200, 409);
+            boolean firstWon = firstResult.getStatus() == 200;
+            var conflict = firstWon ? secondResult : firstResult;
+            assertThat(objectMapper.readTree(conflict.getContentAsByteArray()).path("error").path("code").asString())
+                    .isEqualTo("SIGNUP_BENEFIT_ALREADY_GRANTED");
+            mvc.perform(submitResponse(firstWon ? firstSurvey : secondSurvey,
+                            firstWon ? firstResponse : secondResponse, access))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
+                    .andExpect(jsonPath("$.data.paidMinutes").value(10))
+                    .andExpect(jsonPath("$.data.balanceMinutes").value(10));
+        }
+
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?",
+                respondent)).containsEntry("balance", 0L).containsEntry("bonus_balance", 10);
+        var bonus = jdbcTemplate.queryForMap("""
+                SELECT granted_minutes, granted_at, expires_at FROM signup_bonus WHERE user_id = ?
+                """, respondent);
+        assertThat(bonus).containsEntry("granted_minutes", 10L);
+        Instant granted = ((java.sql.Timestamp) bonus.get("granted_at")).toInstant();
+        Instant expiry = granted.atZone(ZoneId.of("Asia/Seoul")).plusMonths(1).toInstant();
+        assertThat(((java.sql.Timestamp) bonus.get("expires_at")).toInstant()).isEqualTo(expiry);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT a.owner_type || ':' || t.amount || ':' || t.bonus_amount
+                FROM time_transaction t JOIN time_account a ON a.id = t.time_account_id
+                JOIN time_transfer f ON f.id = t.time_transfer_id
+                WHERE f.type = 'SIGNUP_BONUS_GRANTED' AND f.response_id IN (?, ?)
+                """, String.class, firstResponse, secondResponse)).containsExactlyInAnyOrder("SURVEY:-10:0", "USER:0:10");
+        var history = mvc.perform(get("/api/v1/users/me/help-time").header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].reason").value("SIGNUP_BONUS_GRANTED"))
+                .andExpect(jsonPath("$.data.items[0].changeMinutes").value(10))
+                .andReturn().getResponse();
+        assertThat(OffsetDateTime.parse(objectMapper.readTree(history.getContentAsByteArray())
+                .path("data").path("items").get(0).path("expiresAt").asString()).toInstant()).isEqualTo(expiry);
+        assertThat(surveyRepository.findOpenRecommendationSurveys(respondent)).extracting(Survey::getId)
+                .doesNotContain(firstSurvey, secondSurvey);
+        mvc.perform(get(SURVEYS + "/{id}", secondSurvey).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.startAction.reason").value("SIGNUP_BENEFIT_ALREADY_GRANTED"))
+                .andExpect(jsonPath("$.data.certificationAction.enabled").value(false));
+    }
+
+    @Test
+    void doesNotGrantSignupBonusForARejectedResponse() throws Exception {
+        UUID admin = member("ACTIVE", null);
+        UUID respondent = member("ACTIVE", null);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        matchingProfile(respondent);
+        String access = access(respondent);
+        long issuerBefore = issuerBalance();
+        long benefit = registerSeed(access(admin), "SIGNUP_BENEFIT", issuerBefore - 50);
+        long response = startResponse(benefit, access);
+        mvc.perform(post(SEED_SURVEYS + "/{id}/close", benefit).header(HttpHeaders.AUTHORIZATION, access(admin)))
+                .andExpect(status().isOk());
+        jdbcTemplate.update("""
+                UPDATE survey_response SET started_at = now() - interval '2 hours',
+                    expires_at = now() - interval '1 hour' WHERE id = ?
+                """, response);
+
+        mvc.perform(submitResponse(benefit, response, access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.paidMinutes").value(0));
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM signup_bonus WHERE user_id = ?", Long.class,
+                respondent)).isZero();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM time_transfer WHERE type = 'SIGNUP_BONUS_GRANTED' AND response_id = ?
+                """, Long.class, response)).isZero();
+    }
+
+    @Test
+    void returnsReclaimedBonusReserveAsRegularTimeAfterChargingTheShortfall() throws Exception {
+        UUID admin = member("ACTIVE", null);
+        UUID respondent = member("ACTIVE", 40);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        matchingProfile(respondent);
+        String access = access(respondent);
+        long issuerBefore = issuerBalance();
+        long benefit = registerSeed(access(admin), "SIGNUP_BENEFIT", issuerBefore - 50);
+        long response = startResponse(benefit, access);
+        mvc.perform(submitResponse(benefit, response, access)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.balanceMinutes").value(50));
+        long ordinary = surveyId(mvc.perform(register(access, BODY)).andExpect(status().isCreated())
+                .andReturn().getResponse());
+
+        mvc.perform(post(SEED_SURVEYS + "/{id}/responses/{responseId}/reclaim", benefit, response)
+                        .header(HttpHeaders.AUTHORIZATION, access(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"응답 인증 화면 불일치\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RECLAIMED"));
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?",
+                respondent)).containsEntry("balance", -10L).containsEntry("bonus_balance", 0);
+
+        mvc.perform(post(SURVEYS + "/{id}/close", ordinary).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.returnedMinutes").value(50));
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?",
+                respondent)).containsEntry("balance", 40L).containsEntry("bonus_balance", 0);
+        assertThat(issuerBalance()).isEqualTo(issuerBefore - 40);
+        mvc.perform(post(SURVEYS + "/{id}/responses/start", benefit).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SIGNUP_BENEFIT_ALREADY_GRANTED"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CIRCULATION_SEED, -10, 0", "SIGNUP_BENEFIT, 0, -10"})
+    void adminsCanInspectAndReclaimSeedResponsesUnderTheirOwnIdentity(String surveyType, int regularDebit,
+            int bonusDebit) throws Exception {
         UUID registrar = member("ACTIVE", null);
         UUID reviewer = member("ACTIVE", null);
         UUID respondent = member("ACTIVE", 0);
@@ -192,7 +322,7 @@ class SurveyRegistrationTest {
                 VALUES (?, 'FEMALE', 'EMPLOYEE', now(), now())
                 """, respondent);
         long initialIssuerBalance = issuerBalance();
-        long surveyId = registerSeed(access(registrar), "CIRCULATION_SEED", initialIssuerBalance - 50);
+        long surveyId = registerSeed(access(registrar), surveyType, initialIssuerBalance - 50);
         var opened = mvc.perform(post(SURVEYS + "/{id}/responses/start", surveyId)
                         .header(HttpHeaders.AUTHORIZATION, access(respondent)))
                 .andExpect(status().isOk()).andReturn().getResponse();
@@ -234,8 +364,14 @@ class SurveyRegistrationTest {
                 .andExpect(status().isConflict());
         assertThat(jdbcTemplate.queryForObject("SELECT processed_by FROM report WHERE survey_response_id = ?",
                 UUID.class, responseId)).isEqualTo(reviewer);
-        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?", Long.class,
-                respondent)).isZero();
+        assertThat(jdbcTemplate.queryForMap("SELECT balance, bonus_balance FROM time_account WHERE user_id = ?",
+                respondent)).containsEntry("balance", 0L).containsEntry("bonus_balance", 0);
+        assertThat(jdbcTemplate.queryForMap("""
+                SELECT t.amount, t.bonus_amount FROM time_transaction t
+                JOIN time_transfer f ON f.id = t.time_transfer_id
+                JOIN time_account a ON a.id = t.time_account_id
+                WHERE f.response_id = ? AND f.type = 'SURVEY_RESPONSE_RECLAIMED' AND a.user_id = ?
+                """, responseId, respondent)).containsEntry("amount", regularDebit).containsEntry("bonus_amount", bonusDebit);
         assertThat(issuerBalance()).isEqualTo(initialIssuerBalance - 40);
     }
 
@@ -332,6 +468,25 @@ class SurveyRegistrationTest {
                         .header(HttpHeaders.AUTHORIZATION, adminAccess))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content.length()").value(1));
+    }
+
+    private void matchingProfile(UUID userId) {
+        jdbcTemplate.update("""
+                INSERT INTO user_profile (user_id, gender, job, created_at, updated_at)
+                VALUES (?, 'FEMALE', 'EMPLOYEE', now(), now())
+                """, userId);
+    }
+
+    private long startResponse(long surveyId, String access) throws Exception {
+        var result = mvc.perform(post(SURVEYS + "/{id}/responses/start", surveyId)
+                .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isOk()).andReturn().getResponse();
+        return objectMapper.readTree(result.getContentAsByteArray()).path("data").path("responseId").asLong();
+    }
+
+    private static MockHttpServletRequestBuilder submitResponse(long surveyId, long responseId, String access) {
+        return post(SURVEYS + "/{id}/responses/{responseId}/submit", surveyId, responseId)
+                .header(HttpHeaders.AUTHORIZATION, access).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"objectKey\":\"seed-proof\",\"perceivedDuration\":\"ABOUT_THE_SAME\"}");
     }
 
     private long registerSeed(String access, String type, long expectedBalance) throws Exception {

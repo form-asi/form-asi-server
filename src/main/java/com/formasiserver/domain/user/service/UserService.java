@@ -1,7 +1,6 @@
 package com.formasiserver.domain.user.service;
 
-import com.formasiserver.domain.helptime.entity.TimeAccount;
-import com.formasiserver.domain.helptime.repository.TimeAccountRepository;
+import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.user.dto.request.ProfileUpdateRequest;
 import com.formasiserver.domain.user.dto.response.CurrentUserResponse;
 import com.formasiserver.domain.user.dto.response.NicknameAvailabilityResponse;
@@ -50,7 +49,7 @@ public class UserService {
     private final UserProfileFieldRepository userProfileFieldRepository;
     private final UserProfilePetRepository userProfilePetRepository;
     private final ProfileChangeLogRepository profileChangeLogRepository;
-    private final TimeAccountRepository timeAccountRepository;
+    private final HelpTimeService helpTimeService;
 
     public NicknameAvailabilityResponse checkNicknameAvailability(String nickname) {
         if (!NicknameUtils.isValid(nickname)) {
@@ -61,9 +60,7 @@ public class UserService {
 
     public CurrentUserResponse getCurrentUser(UUID userId) {
         User user = requireCurrentUser(userId);
-        long helpTimeMinutes = timeAccountRepository.findByUser_UserId(user.getUserId())
-                .map(TimeAccount::getBalanceMinutes)
-                .orElse(0L);
+        long helpTimeMinutes = helpTimeService.getBalanceMinutes(userId);
         return new CurrentUserResponse(user.getUserId(), user.getNickname(), age(user), user.getStatus(),
                 helpTimeMinutes, user.isNotificationEnabled());
     }

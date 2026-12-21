@@ -641,8 +641,8 @@ public class SurveyService {
         SurveyResponse response = findOwnResponse(surveyId, userId, now).orElse(null);
         OwnResponse ownResponse = response == null ? null : new OwnResponse(response.getId(), response.statusAt(now));
         boolean ownSurvey = survey.isOwnedBy(userId);
-        Action startAction = survey.getSurveyType() == SurveyType.SIGNUP_BENEFIT
-                ? Action.disabled(ActionReason.SIGNUP_BENEFIT_UNAVAILABLE)
+        Action startAction = hasReceivedSignupBenefit(survey, userId)
+                ? Action.disabled(ActionReason.SIGNUP_BENEFIT_ALREADY_GRANTED)
                 : startAction(ownSurvey, seats.status(), matched, seats.remaining(), ownResponse);
         Action certificationAction = certificationAction(seats, startAction, response, ownResponse);
 
@@ -659,7 +659,7 @@ public class SurveyService {
         UserProfileResponse profile = userService.getMyProfile(userId);
         Survey survey = surveyRepository.findForUpdateById(surveyId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
-        requireAvailableResponse(survey);
+        requireSignupBenefitEligibility(survey, userId);
         if (survey.isOwnedBy(userId)) {
             throw new ApiException(ErrorCode.OWN_SURVEY);
         }
@@ -706,6 +706,7 @@ public class SurveyService {
         requireActiveUser(userId);
         SurveyResponse response = responseRepository.findByIdAndSurvey_IdAndUser_UserId(responseId, surveyId, userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        requireSignupBenefitEligibility(response.getSurvey(), userId);
         if (responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
                 surveyId, userId, SurveyResponseStatus.CONFIRMED).isPresent()) {
             throw new ApiException(ErrorCode.ALREADY_RESPONDED);
@@ -723,12 +724,12 @@ public class SurveyService {
                 .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED)));
         Survey survey = surveyRepository.findForUpdateById(surveyId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
-        requireAvailableResponse(survey);
         SurveyResponse response = responseRepository.findByIdAndSurvey_IdAndUser_UserId(responseId, surveyId, userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
         if (response.getSubmittedAt() != null) {
             return submissionResult(response, helpTimeService.getBalanceMinutes(userId));
         }
+        requireSignupBenefitEligibility(survey, userId);
         if (responseRepository.findFirstBySurvey_IdAndUser_UserIdAndStatusOrderByIdDesc(
                 surveyId, userId, SurveyResponseStatus.CONFIRMED).isPresent()) {
             throw new ApiException(ErrorCode.ALREADY_RESPONDED);
@@ -750,7 +751,7 @@ public class SurveyService {
                     surveyId, userId, SurveyResponseStatus.IN_PROGRESS, now).ifPresent(SurveyResponse::release);
         }
         response.finish(now, request.objectKey(), request.perceivedDuration(), true);
-        long balance = helpTimeService.payForSurveyResponse(response);
+        long balance = helpTimeService.payForSurveyResponse(response, now);
         if (seats.status() == SurveyStatus.OPEN && seats.confirmed() + 1 == survey.getTargetCount()) {
             survey.reachGoal(now);
         }
@@ -871,7 +872,7 @@ public class SurveyService {
     private static Action certificationAction(SurveyRecruitment seats, Action startAction,
             @Nullable SurveyResponse response, @Nullable OwnResponse ownResponse) {
         if (startAction.reason() == ActionReason.OWN_SURVEY || startAction.reason() == ActionReason.ALREADY_RESPONDED
-                || startAction.reason() == ActionReason.SIGNUP_BENEFIT_UNAVAILABLE) {
+                || startAction.reason() == ActionReason.SIGNUP_BENEFIT_ALREADY_GRANTED) {
             return startAction;
         }
         if (response != null && ownResponse != null && seats.canCertify(response, ownResponse.status())) {
@@ -880,10 +881,13 @@ public class SurveyService {
         return startAction.enabled() ? new Action(true, ActionReason.START_REQUIRED) : startAction;
     }
 
-    private static void requireAvailableResponse(Survey survey) {
-        // 가입 혜택 지급 경로가 연결되기 전에는 일반 적립으로 확정되지 않도록 한다.
-        if (survey.getSurveyType() == SurveyType.SIGNUP_BENEFIT) {
-            throw new ApiException(ErrorCode.SIGNUP_BENEFIT_UNAVAILABLE);
+    private boolean hasReceivedSignupBenefit(Survey survey, UUID userId) {
+        return survey.getSurveyType() == SurveyType.SIGNUP_BENEFIT && helpTimeService.hasReceivedSignupBonus(userId);
+    }
+
+    private void requireSignupBenefitEligibility(Survey survey, UUID userId) {
+        if (hasReceivedSignupBenefit(survey, userId)) {
+            throw new ApiException(ErrorCode.SIGNUP_BENEFIT_ALREADY_GRANTED);
         }
     }
 }

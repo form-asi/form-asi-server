@@ -12,6 +12,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.time.ZoneId;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 
@@ -20,6 +21,8 @@ import lombok.NoArgsConstructor;
 @Table(name = "signup_bonus")
 public class SignupBonus extends BaseTimeEntity {
 
+    private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -27,6 +30,9 @@ public class SignupBonus extends BaseTimeEntity {
     @OneToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
+
+    @Column(name = "granted_minutes", nullable = false, updatable = false)
+    private long grantedMinutes;
 
     @Column(name = "granted_at", nullable = false)
     private Instant grantedAt;
@@ -37,7 +43,28 @@ public class SignupBonus extends BaseTimeEntity {
     @Column(name = "reclaimed_at")
     private Instant reclaimedAt;
 
+    public static SignupBonus grant(User user, int minutes, Instant grantedAt) {
+        SignupBonus bonus = new SignupBonus();
+        bonus.user = user;
+        bonus.grantedMinutes = minutes;
+        bonus.grantedAt = grantedAt;
+        bonus.expiresAt = grantedAt.atZone(KOREA_ZONE).plusMonths(1).toInstant();
+        return bonus;
+    }
+
     public boolean isUsableAt(Instant now) {
         return reclaimedAt == null && !now.isBefore(grantedAt) && now.isBefore(expiresAt);
+    }
+
+    public boolean isDueForExpiryAt(Instant now) {
+        return reclaimedAt == null && !now.isBefore(expiresAt);
+    }
+
+    public boolean wasReclaimedBeforeExpiry() {
+        return reclaimedAt != null && reclaimedAt.isBefore(expiresAt);
+    }
+
+    public void reclaim(Instant now) {
+        reclaimedAt = now;
     }
 }

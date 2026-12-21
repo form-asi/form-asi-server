@@ -40,6 +40,9 @@ public interface SurveyRepository extends JpaRepository<Survey, Long>, SurveyQue
     @Query("""
             select s from Survey s
             where s.status = OPEN and s.user.userId <> :userId
+                and (s.surveyType <> SIGNUP_BENEFIT or not exists (
+                    select 1 from SignupBonus bonus where bonus.user.userId = :userId
+                ))
                 and not exists (
                     select 1 from SurveyHidden hidden
                     where hidden.user.userId = :userId and hidden.survey = s

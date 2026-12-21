@@ -51,6 +51,20 @@ public class TimeTransfer extends BaseTimeEntity {
         return transfer;
     }
 
+    public static TimeTransfer forSignupBonusGrant(long surveyId, long responseId) {
+        TimeTransfer transfer = new TimeTransfer();
+        transfer.type = "SIGNUP_BONUS_GRANTED";
+        transfer.surveyId = surveyId;
+        transfer.responseId = responseId;
+        return transfer;
+    }
+
+    public static TimeTransfer forSignupBonusExpiry() {
+        TimeTransfer transfer = new TimeTransfer();
+        transfer.type = "SIGNUP_BONUS_EXPIRED";
+        return transfer;
+    }
+
     public static TimeTransfer forReportReclaim(long surveyId, long responseId) {
         TimeTransfer transfer = new TimeTransfer();
         transfer.type = "SURVEY_RESPONSE_RECLAIMED";

@@ -91,6 +91,12 @@ public class TimeAccount extends BaseTimeEntity {
         bonusBalance = Math.addExact(bonusBalance, minutes);
     }
 
+    public int removeBonusMinutes(int minutes) {
+        int removed = Math.min(minutes, Math.max(0, bonusBalance));
+        bonusBalance -= removed;
+        return removed;
+    }
+
     public long getAvailableMinutes(boolean bonusActive) {
         return balance + usableBonusBalance(bonusActive);
     }
