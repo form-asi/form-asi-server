@@ -1,5 +1,6 @@
 package com.formasiserver.domain.survey.service;
 
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyListResponse;
 import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyResponsesResponse;
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.helptime.service.HelpTimeService.TargetIncreaseFunding;
@@ -85,6 +86,8 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.jspecify.annotations.Nullable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -424,6 +427,31 @@ public class SurveyService {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
         return new AdminSeedSurveyResponsesResponse(survey.getRegisteredBy(), survey.getCreatedAt(),
                 survey.getClosedBy(), survey.getClosedAt(), findReceivedResponses(survey));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public AdminSeedSurveyListResponse findSeedSurveys(String keyword, Pageable pageable) {
+        Slice<Survey> page = surveyRepository.findSeedSurveys(requireBonusIssuer().getUserId(), keyword.strip(), pageable);
+        List<Long> surveyIds = page.getContent().stream().map(Survey::getId).toList();
+        if (surveyIds.isEmpty()) {
+            return new AdminSeedSurveyListResponse(List.of(), false);
+        }
+
+        Map<Long, List<StatusCount>> counts = recruitmentCounts(surveyIds, Instant.now());
+        Map<Long, List<SurveyTargetCondition>> conditions = targetConditionRepository.findAllBySurvey_IdIn(surveyIds)
+                .stream().collect(Collectors.groupingBy(condition -> condition.getSurvey().getId()));
+        List<AdminSeedSurveyListResponse.Item> items = page.getContent().stream().map(survey -> {
+            long surveyId = survey.getId();
+            SurveyRecruitment recruitment = SurveyRecruitment.from(survey, counts.getOrDefault(surveyId, List.of()));
+            var target = new AdminSeedSurveyListResponse.Target(survey.getMinAge(), survey.getMaxAge(),
+                    SurveyTargetMatcher.restrictedConditions(conditions.getOrDefault(surveyId, List.of())),
+                    survey.getTargetDescription());
+            return new AdminSeedSurveyListResponse.Item(surveyId, survey.getSurveyType(),
+                    survey.getCreatedAt().atZone(KOREA_ZONE).toOffsetDateTime(), survey.getTitle(), survey.getExternalUrl(),
+                    survey.getDurationMinutes(), target, survey.getTargetCount(), recruitment.confirmed(),
+                    recruitment.inProgress());
+        }).toList();
+        return new AdminSeedSurveyListResponse(items, page.hasNext());
     }
 
     private ReceivedSurveyResponsesResponse findReceivedResponses(Survey survey) {

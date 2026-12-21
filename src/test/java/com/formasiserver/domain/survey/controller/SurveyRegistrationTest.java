@@ -46,6 +46,7 @@ import tools.jackson.databind.ObjectMapper;
 class SurveyRegistrationTest {
 
     private static final String SURVEYS = "/api/v1/surveys";
+    private static final String SEED_SURVEYS = "/api/v1/admin/seed-surveys";
     private static final String BODY = """
             {"externalUrl":"https://example.com/form","purpose":"OTHER","purposeOther":"업무 개선",
              "method":"OTHER","methodOther":"현장 관찰","title":"업무 도구 조사","targetCount":5,"durationMinutes":10,
@@ -243,7 +244,7 @@ class SurveyRegistrationTest {
         UUID user = member("ACTIVE", null);
         UUID admin = member("ACTIVE", null);
         jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
-        String path = "/api/v1/admin/seed-surveys";
+        String path = SEED_SURVEYS;
         String body = seedBody("SIGNUP_BENEFIT");
         mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isUnauthorized());
@@ -258,8 +259,83 @@ class SurveyRegistrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void listsOnlySeedSurveysWithTitleSearchAndCurrentRecruitmentCounts() throws Exception {
+        UUID admin = member("ACTIVE", 50);
+        UUID confirmed = member("ACTIVE", null);
+        UUID inProgress = member("ACTIVE", null);
+        UUID expired = member("ACTIVE", null);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        String adminAccess = access(admin);
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String titlePrefix = "Seed " + suffix;
+        String titleKeyword = "  sEED " + suffix + "  ";
+        mvc.perform(register(adminAccess, BODY.replace("업무 도구 조사", titlePrefix + " 일반")))
+                .andExpect(status().isCreated());
+
+        long issuerBefore = issuerBalance();
+        long benefit = registerSeed(adminAccess, "SIGNUP_BENEFIT", issuerBefore - 50);
+        long circulation = registerSeed(adminAccess, "CIRCULATION_SEED", issuerBefore - 100);
+        jdbcTemplate.update("""
+                UPDATE survey SET title = ?, created_at = TIMESTAMPTZ '2026-12-09 02:00:00+00' WHERE id = ?
+                """, titlePrefix + " 가입 혜택", benefit);
+        jdbcTemplate.update("""
+                UPDATE survey SET title = ?, created_at = TIMESTAMPTZ '2026-12-09 03:00:00+00' WHERE id = ?
+                """, titlePrefix + " 순환 %_", circulation);
+        jdbcTemplate.update("""
+                INSERT INTO survey_response (survey_id, user_id, status, started_at, expires_at,
+                    submitted_at, paid_minutes, created_at, updated_at)
+                VALUES
+                    (?, ?, 'CONFIRMED', now() - interval '20 minutes', now() - interval '5 minutes',
+                        now() - interval '10 minutes', 10, now(), now()),
+                    (?, ?, 'IN_PROGRESS', now(), now() + interval '15 minutes', NULL, NULL, now(), now()),
+                    (?, ?, 'IN_PROGRESS', now() - interval '1 hour', now() - interval '45 minutes',
+                        NULL, NULL, now(), now())
+                """, circulation, confirmed, circulation, inProgress, circulation, expired);
+
+        mvc.perform(get(SEED_SURVEYS)).andExpect(status().isUnauthorized());
+        mvc.perform(get(SEED_SURVEYS).header(HttpHeaders.AUTHORIZATION, access(confirmed)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(SEED_SURVEYS).param("size", "101").header(HttpHeaders.AUTHORIZATION, adminAccess))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(get(SEED_SURVEYS).param("keyword", titleKeyword).param("size", "1")
+                        .header(HttpHeaders.AUTHORIZATION, adminAccess))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasNext").value(true))
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(circulation))
+                .andExpect(jsonPath("$.data.content[0].surveyType").value("CIRCULATION_SEED"))
+                .andExpect(jsonPath("$.data.content[0].createdAt").value("2026-12-09T12:00:00+09:00"))
+                .andExpect(jsonPath("$.data.content[0].title").value(titlePrefix + " 순환 %_"))
+                .andExpect(jsonPath("$.data.content[0].externalUrl").value("https://example.com/form"))
+                .andExpect(jsonPath("$.data.content[0].durationMinutes").value(10))
+                .andExpect(jsonPath("$.data.content[0].target.conditions.GENDER[0]").value("FEMALE"))
+                .andExpect(jsonPath("$.data.content[0].targetCount").value(5))
+                .andExpect(jsonPath("$.data.content[0].confirmedCount").value(1))
+                .andExpect(jsonPath("$.data.content[0].inProgressCount").value(1));
+        mvc.perform(get(SEED_SURVEYS).param("keyword", titleKeyword).param("size", "1").param("page", "1")
+                        .header(HttpHeaders.AUTHORIZATION, adminAccess))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasNext").value(false))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(benefit))
+                .andExpect(jsonPath("$.data.content[0].confirmedCount").value(0))
+                .andExpect(jsonPath("$.data.content[0].inProgressCount").value(0));
+        mvc.perform(get(SEED_SURVEYS).param("keyword", titleKeyword).param("size", "1").param("page", "1")
+                        .param("all", "true").header(HttpHeaders.AUTHORIZATION, adminAccess))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasNext").value(false))
+                .andExpect(jsonPath("$.data.content.length()").value(2))
+                .andExpect(jsonPath("$.data.content[0].surveyId").value(circulation))
+                .andExpect(jsonPath("$.data.content[1].surveyId").value(benefit));
+        mvc.perform(get(SEED_SURVEYS).param("keyword", titlePrefix + " 순환 %_")
+                        .header(HttpHeaders.AUTHORIZATION, adminAccess))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1));
+    }
+
     private long registerSeed(String access, String type, long expectedBalance) throws Exception {
-        var result = mvc.perform(post("/api/v1/admin/seed-surveys").header(HttpHeaders.AUTHORIZATION, access)
+        var result = mvc.perform(post(SEED_SURVEYS).header(HttpHeaders.AUTHORIZATION, access)
                 .contentType(MediaType.APPLICATION_JSON).content(seedBody(type)))
                 .andExpect(status().isCreated());
         long surveyId = surveyId(result.andReturn().getResponse());
