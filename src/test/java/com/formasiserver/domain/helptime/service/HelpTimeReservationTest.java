@@ -57,12 +57,12 @@ class HelpTimeReservationTest {
                 """, survey.getId()))
                 .containsEntry("user_id", null)
                 .containsEntry("owner_type", "SURVEY")
-                .containsEntry("balance", regularReserved)
+                .containsEntry("balance", (long) regularReserved)
                 .containsEntry("bonus_balance", bonusReserved);
         assertThat(jdbcTemplate.queryForMap("""
                 SELECT balance, bonus_balance FROM time_account WHERE user_id = ?
                 """, userId))
-                .containsEntry("balance", regularBalance - regularReserved)
+                .containsEntry("balance", (long) regularBalance - regularReserved)
                 .containsEntry("bonus_balance", bonusBalance - bonusReserved);
 
         List<LedgerEntry> entries = jdbcTemplate.query("""
@@ -99,7 +99,7 @@ class HelpTimeReservationTest {
                 });
         assertThat(jdbcTemplate.queryForMap("""
                 SELECT balance, bonus_balance FROM time_account WHERE user_id = ?
-                """, userId)).containsEntry("balance", 40).containsEntry("bonus_balance", 20);
+                """, userId)).containsEntry("balance", 40L).containsEntry("bonus_balance", 20);
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM time_account WHERE survey_id = ?",
                 Long.class, survey.getId())).isZero();
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM time_transfer WHERE survey_id = ?",

@@ -1,12 +1,23 @@
 package com.formasiserver.domain.survey.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.formasiserver.domain.auth.jwt.JwtProvider;
 import com.formasiserver.domain.auth.repository.AuthTokenRedisRepository;
+import com.formasiserver.domain.survey.entity.Survey;
+import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
+import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
+import com.formasiserver.domain.survey.repository.SurveyRepository;
+import com.formasiserver.domain.survey.service.SurveyService;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -20,6 +31,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -48,13 +60,42 @@ class SurveyRegistrationTest {
     private JdbcTemplate jdbcTemplate;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private SurveyService surveyService;
+    @Autowired
+    private SurveyRepository surveyRepository;
     @MockitoBean
     private AuthTokenRedisRepository tokenRepository;
+    @MockitoBean
+    private SurveyScreenshotStorage screenshotStorage;
 
     private final List<UUID> createdUsers = new ArrayList<>();
+    private final List<Long> createdSeedSurveys = new ArrayList<>();
 
     @AfterEach
     void removeFixtures() {
+        for (long surveyId : createdSeedSurveys) {
+            jdbcTemplate.update("""
+                    DELETE FROM report WHERE survey_response_id IN (SELECT id FROM survey_response WHERE survey_id = ?)
+                    """, surveyId);
+            jdbcTemplate.update("""
+                    UPDATE time_account issuer SET balance = balance - COALESCE((
+                        SELECT sum(t.amount) FROM time_transaction t
+                        JOIN time_transfer f ON f.id = t.time_transfer_id
+                        WHERE t.time_account_id = issuer.id AND f.survey_id = ?
+                    ), 0) WHERE issuer.owner_type = 'BONUS_ISSUER'
+                    """, surveyId);
+            jdbcTemplate.update("""
+                    DELETE FROM time_transaction WHERE time_transfer_id IN (
+                        SELECT id FROM time_transfer WHERE survey_id = ?
+                    )
+                    """, surveyId);
+            for (String table : List.of("time_transfer", "time_account", "survey_target_condition", "survey_purpose",
+                    "survey_response")) {
+                jdbcTemplate.update("DELETE FROM " + table + " WHERE survey_id = ?", surveyId);
+            }
+            jdbcTemplate.update("DELETE FROM survey WHERE id = ?", surveyId);
+        }
         for (UUID userId : createdUsers) {
             jdbcTemplate.update("""
                     DELETE FROM time_transaction WHERE time_transfer_id IN (
@@ -67,8 +108,190 @@ class SurveyRegistrationTest {
             }
             jdbcTemplate.update("DELETE FROM survey WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM time_account WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM user_profile WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM users WHERE user_id = ?", userId);
         }
+    }
+
+    @Test
+    void registrationRouteDeterminesSurveyOwnershipAndFunding() throws Exception {
+        UUID admin = member("ACTIVE", 100);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        jdbcTemplate.update("""
+                INSERT INTO user_profile (user_id, gender, job, created_at, updated_at)
+                VALUES (?, 'FEMALE', 'EMPLOYEE', now(), now())
+                """, admin);
+        long issuerBefore = issuerBalance();
+        UUID issuerId = issuerUserId();
+        assertThat(jdbcTemplate.queryForObject("SELECT user_id FROM time_account WHERE owner_type = 'BONUS_ISSUER'",
+                UUID.class)).isEqualTo(issuerId);
+        long totalBefore = jdbcTemplate.queryForObject("SELECT sum(balance + bonus_balance) FROM time_account", Long.class);
+        String access = access(admin);
+        var ordinaryJson = objectMapper.readTree(BODY).asObject().put("surveyType", "SIGNUP_BENEFIT");
+        long ordinary = surveyId(mvc.perform(register(access, objectMapper.writeValueAsString(ordinaryJson)))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        long benefit = registerSeed(access, "SIGNUP_BENEFIT", issuerBefore - 50);
+        long circulation = registerSeed(access, "CIRCULATION_SEED", issuerBefore - 100);
+
+        assertSurveyFunding(ordinary, "GENERAL", admin, null, "USER");
+        assertSurveyFunding(benefit, "SIGNUP_BENEFIT", issuerId, admin, "BONUS_ISSUER");
+        assertSurveyFunding(circulation, "CIRCULATION_SEED", issuerId, admin, "BONUS_ISSUER");
+        assertThatThrownBy(() -> jdbcTemplate.update("""
+                UPDATE survey SET user_id = ? WHERE id = ?
+                """, admin, benefit)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?", Long.class, admin))
+                .isEqualTo(50L);
+        assertThat(surveyRepository.findOpenRecommendationSurveys(admin)).extracting(Survey::getId)
+                .contains(benefit, circulation).doesNotContain(ordinary);
+
+        mvc.perform(get(SURVEYS + "/{id}", benefit).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.startAction.enabled").value(false))
+                .andExpect(jsonPath("$.data.startAction.reason").value("SIGNUP_BENEFIT_UNAVAILABLE"));
+        mvc.perform(post(SURVEYS + "/{id}/responses/start", benefit).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SIGNUP_BENEFIT_UNAVAILABLE"));
+
+        mvc.perform(post("/api/v1/admin/seed-surveys/{id}/close", ordinary)
+                        .header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isNotFound());
+        mvc.perform(post(SURVEYS + "/{id}/close", benefit).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isNotFound());
+
+        mvc.perform(post(SURVEYS + "/{id}/responses/start", circulation).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/v1/admin/seed-surveys/{id}/close", circulation)
+                        .header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.returnedMinutes").value(40))
+                .andExpect(jsonPath("$.data.retainedMinutes").value(10));
+        assertThat(jdbcTemplate.queryForObject("SELECT closed_by FROM survey WHERE id = ?", UUID.class, circulation))
+                .isEqualTo(admin);
+        jdbcTemplate.update("""
+                UPDATE survey_response SET started_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'
+                WHERE survey_id = ?
+                """, circulation);
+        surveyService.settleExpiredCloseRefunds(circulation);
+        surveyService.settleExpiredCloseRefunds(circulation);
+        assertThat(issuerBalance()).isEqualTo(issuerBefore - 50);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE survey_id = ?", Long.class,
+                circulation)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT sum(balance + bonus_balance) FROM time_account", Long.class))
+                .isEqualTo(totalBefore);
+    }
+
+    @Test
+    void adminsCanInspectAndReclaimSeedResponsesUnderTheirOwnIdentity() throws Exception {
+        UUID registrar = member("ACTIVE", null);
+        UUID reviewer = member("ACTIVE", null);
+        UUID respondent = member("ACTIVE", 0);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id IN (?, ?)", registrar, reviewer);
+        jdbcTemplate.update("""
+                INSERT INTO user_profile (user_id, gender, job, created_at, updated_at)
+                VALUES (?, 'FEMALE', 'EMPLOYEE', now(), now())
+                """, respondent);
+        long initialIssuerBalance = issuerBalance();
+        long surveyId = registerSeed(access(registrar), "CIRCULATION_SEED", initialIssuerBalance - 50);
+        var opened = mvc.perform(post(SURVEYS + "/{id}/responses/start", surveyId)
+                        .header(HttpHeaders.AUTHORIZATION, access(respondent)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        long responseId = objectMapper.readTree(opened.getContentAsByteArray()).path("data").path("responseId").asLong();
+        String screenshot = "seed-proof";
+        Instant expires = Instant.now().plusSeconds(60);
+        when(screenshotStorage.presignView(eq(screenshot), any()))
+                .thenReturn(new SignedRead("https://example.com/view", expires));
+        when(screenshotStorage.presignDownload(eq(screenshot), any(), eq(responseId)))
+                .thenReturn(new SignedRead("https://example.com/download", expires));
+        mvc.perform(post(SURVEYS + "/{id}/responses/{responseId}/submit", surveyId, responseId)
+                        .header(HttpHeaders.AUTHORIZATION, access(respondent)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"objectKey\":\"seed-proof\",\"perceivedDuration\":\"ABOUT_THE_SAME\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+
+        String list = "/api/v1/admin/seed-surveys/{id}/responses";
+        mvc.perform(get(list, surveyId).header(HttpHeaders.AUTHORIZATION, access(respondent)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(list, surveyId).header(HttpHeaders.AUTHORIZATION, access(issuerUserId())))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(list, surveyId).header(HttpHeaders.AUTHORIZATION, access(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.registeredBy").value(registrar.toString()))
+                .andExpect(jsonPath("$.data.received.responses[0].responseId").value(responseId));
+        mvc.perform(get(list + "/{responseId}/screenshot", surveyId, responseId)
+                        .header(HttpHeaders.AUTHORIZATION, access(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.viewUrl").value("https://example.com/view"));
+
+        String reclaim = list + "/{responseId}/reclaim";
+        String reason = "{\"reason\":\"응답 인증 화면 불일치\"}";
+        mvc.perform(post(reclaim, surveyId, responseId).header(HttpHeaders.AUTHORIZATION, access(respondent))
+                        .contentType(MediaType.APPLICATION_JSON).content(reason))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(reclaim, surveyId, responseId).header(HttpHeaders.AUTHORIZATION, access(reviewer))
+                        .contentType(MediaType.APPLICATION_JSON).content(reason))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("RECLAIMED"))
+                .andExpect(jsonPath("$.data.processing.processedBy").value(reviewer.toString()));
+        mvc.perform(post(reclaim, surveyId, responseId).header(HttpHeaders.AUTHORIZATION, access(registrar))
+                        .contentType(MediaType.APPLICATION_JSON).content(reason))
+                .andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject("SELECT processed_by FROM report WHERE survey_response_id = ?",
+                UUID.class, responseId)).isEqualTo(reviewer);
+        assertThat(jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE user_id = ?", Long.class,
+                respondent)).isZero();
+        assertThat(issuerBalance()).isEqualTo(initialIssuerBalance - 40);
+    }
+
+    @Test
+    void seedRegistrationRequiresAdminAndAnExplicitSeedType() throws Exception {
+        UUID user = member("ACTIVE", null);
+        UUID admin = member("ACTIVE", null);
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE user_id = ?", admin);
+        String path = "/api/v1/admin/seed-surveys";
+        String body = seedBody("SIGNUP_BENEFIT");
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, access(user))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, access(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content(seedBody("GENERAL")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, access(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"survey\":" + BODY + "}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    private long registerSeed(String access, String type, long expectedBalance) throws Exception {
+        var result = mvc.perform(post("/api/v1/admin/seed-surveys").header(HttpHeaders.AUTHORIZATION, access)
+                .contentType(MediaType.APPLICATION_JSON).content(seedBody(type)))
+                .andExpect(status().isCreated());
+        long surveyId = surveyId(result.andReturn().getResponse());
+        createdSeedSurveys.add(surveyId);
+        result.andExpect(jsonPath("$.data.surveyType").value(type))
+                .andExpect(jsonPath("$.data.chargedMinutes").value(50))
+                .andExpect(jsonPath("$.data.systemBalanceAfter").value(expectedBalance));
+        return surveyId;
+    }
+
+    private static String seedBody(String type) {
+        return "{\"surveyType\":\"" + type + "\",\"survey\":" + BODY + "}";
+    }
+
+    private long issuerBalance() {
+        return jdbcTemplate.queryForObject("SELECT balance FROM time_account WHERE owner_type = 'BONUS_ISSUER'", Long.class);
+    }
+
+    private UUID issuerUserId() {
+        return jdbcTemplate.queryForObject("SELECT user_id FROM users WHERE role = 'BONUS_ISSUER'", UUID.class);
+    }
+
+    private void assertSurveyFunding(long surveyId, String type, UUID userId, UUID registeredBy, String fundingAccount) {
+        assertThat(jdbcTemplate.queryForMap("""
+                SELECT survey_type, user_id, registered_by FROM survey WHERE id = ?
+                """, surveyId)).containsEntry("survey_type", type).containsEntry("user_id", userId)
+                .containsEntry("registered_by", registeredBy);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT a.owner_type || ':' || t.amount
+                FROM time_transaction t JOIN time_account a ON a.id = t.time_account_id
+                JOIN time_transfer f ON f.id = t.time_transfer_id WHERE f.survey_id = ?
+                """, String.class, surveyId)).containsExactlyInAnyOrder(fundingAccount + ":-50", "SURVEY:50");
     }
 
     @Test

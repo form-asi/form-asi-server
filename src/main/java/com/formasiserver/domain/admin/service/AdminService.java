@@ -12,6 +12,7 @@ import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Item;
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.survey.entity.Report;
 import com.formasiserver.domain.survey.entity.Report.Status;
+import com.formasiserver.domain.survey.entity.ReportReason;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
@@ -19,6 +20,7 @@ import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
 import com.formasiserver.domain.survey.repository.ReportRepository;
 import com.formasiserver.domain.survey.repository.ReportRepository.StatusCount;
 import com.formasiserver.domain.survey.repository.SurveyTargetConditionRepository;
+import com.formasiserver.domain.survey.service.SurveyService;
 import com.formasiserver.domain.survey.utils.SurveyTargetMatcher;
 import com.formasiserver.domain.user.entity.User;
 import com.formasiserver.domain.user.repository.UserRepository;
@@ -49,6 +51,7 @@ public class AdminService {
     private final UserRepository userRepository;
     private final SurveyScreenshotStorage screenshotStorage;
     private final HelpTimeService helpTimeService;
+    private final SurveyService surveyService;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public AdminReportListResponse findReports(AdminReportFilter filter, String keyword, Pageable pageable) {
@@ -98,13 +101,26 @@ public class AdminService {
         }
 
         if (request.decision() == AdminReportDecisionRequest.Decision.RECLAIM) {
-            helpTimeService.reclaimSurveyResponse(report.getSurveyResponse());
-            report.reclaim(adminId, Instant.now().truncatedTo(ChronoUnit.MICROS),
-                    explanation == null || explanation.isBlank() ? null : explanation.strip());
+            reclaim(report, adminId, explanation == null || explanation.isBlank() ? null : explanation.strip());
         } else {
             report.reject(adminId, Instant.now().truncatedTo(ChronoUnit.MICROS));
         }
         return new AdminReportDecisionResponse(reportId, report.getStatus(), toProcessing(report));
+    }
+
+    @Transactional
+    public AdminReportDecisionResponse reclaimSeedResponse(long surveyId, long responseId, UUID adminId, String reason) {
+        SurveyResponse response = surveyService.lockReportableSeedResponse(surveyId, responseId);
+        String explanation = reason.strip();
+        Report report = Report.submit(response, ReportReason.OTHER, explanation, null, List.of());
+        reclaim(report, adminId, explanation);
+        reportRepository.save(report);
+        return new AdminReportDecisionResponse(report.getId(), report.getStatus(), toProcessing(report));
+    }
+
+    private void reclaim(Report report, UUID adminId, String explanation) {
+        helpTimeService.reclaimSurveyResponse(report.getSurveyResponse());
+        report.reclaim(adminId, Instant.now().truncatedTo(ChronoUnit.MICROS), explanation);
     }
 
     private Counts countReports(String keyword) {

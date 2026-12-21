@@ -16,6 +16,9 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     Optional<User> findByKakaoId(String kakaoId);
 
+    @Query("select u from User u where u.role = BONUS_ISSUER")
+    Optional<User> findBonusIssuer();
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<User> findByUserId(UUID userId);
 

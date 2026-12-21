@@ -4,10 +4,16 @@ import static com.formasiserver.global.config.SwaggerConfig.BEARER_AUTH;
 
 import com.formasiserver.domain.admin.dto.request.AdminReportDecisionRequest;
 import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
+import com.formasiserver.domain.admin.dto.request.AdminSeedResponseReclaimRequest;
+import com.formasiserver.domain.admin.dto.request.AdminSeedSurveyCreateRequest;
 import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyCreateResponse;
+import com.formasiserver.domain.admin.dto.response.AdminSeedSurveyResponsesResponse;
 import com.formasiserver.domain.auth.security.AuthenticatedUser;
+import com.formasiserver.domain.survey.dto.response.SurveyCloseResponse;
+import com.formasiserver.domain.survey.dto.response.SurveyScreenshotAccessResponse;
 import com.formasiserver.global.response.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -19,6 +25,27 @@ import org.springframework.http.ResponseEntity;
 @Tag(name = "Admin", description = "운영진 전용 API")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface AdminApi {
+
+    @Operation(summary = "시드 설문 등록", description = "폼앗이 명의로 등록하고 시스템 도움 시간을 예치합니다.")
+    @ApiResponse(responseCode = "201", description = "시드 설문 등록 성공", useReturnTypeSchema = true)
+    BaseResponse<AdminSeedSurveyCreateResponse> registerSeedSurvey(
+            @Parameter(hidden = true) AuthenticatedUser principal, AdminSeedSurveyCreateRequest request);
+
+    @Operation(summary = "시드 설문 조기 마감", description = "빈자리의 보관 시간을 시스템 계정으로 반환합니다.")
+    @ApiResponse(responseCode = "200", description = "시드 설문 마감 성공", useReturnTypeSchema = true)
+    BaseResponse<SurveyCloseResponse> closeSeedSurvey(@Parameter(hidden = true) AuthenticatedUser principal, long surveyId);
+
+    @Operation(summary = "시드 설문 확정 응답 조회")
+    ResponseEntity<BaseResponse<AdminSeedSurveyResponsesResponse>> listSeedResponses(long surveyId);
+
+    @Operation(summary = "시드 설문 응답 인증 이미지 조회")
+    ResponseEntity<BaseResponse<SurveyScreenshotAccessResponse>> seedResponseScreenshot(long surveyId, long responseId);
+
+    @Operation(summary = "시드 설문 응답 도움 시간 회수",
+            description = "제출 후 7일 이내에 지급 시간을 시스템 계정으로 돌려주고 처리자와 사유를 기록합니다.")
+    ResponseEntity<BaseResponse<AdminReportDecisionResponse>> reclaimSeedResponse(
+            @Parameter(hidden = true) AuthenticatedUser principal, long surveyId, long responseId,
+            AdminSeedResponseReclaimRequest request);
 
     @Operation(summary = "어드민 신고 목록 조회", description = """
             신고를 접수순으로 조회합니다. `all=true`이면 검색과 필터를 적용한 모든 행을 반환합니다.

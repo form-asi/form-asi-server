@@ -18,6 +18,7 @@ public enum ErrorCode {
     PROFILE_MISMATCH(HttpStatus.FORBIDDEN, "PROFILE_MISMATCH", "설문 참여 대상 조건에 맞지 않아요."),
     ALREADY_RESPONDED(HttpStatus.CONFLICT, "ALREADY_RESPONDED", "이미 응답한 설문이에요."),
     SURVEY_CLOSED(HttpStatus.CONFLICT, "SURVEY_CLOSED", "모집이 종료된 설문이에요."),
+    SIGNUP_BENEFIT_UNAVAILABLE(HttpStatus.CONFLICT, "SIGNUP_BENEFIT_UNAVAILABLE", "가입 혜택 설문은 아직 참여할 수 없어요."),
     INVALID_SURVEY_TARGET_COUNT(HttpStatus.BAD_REQUEST, "INVALID_SURVEY_TARGET_COUNT",
             "추가할 인원은 1명 이상 입력해주세요."),
     SURVEY_RECRUITMENT_CHANGED(HttpStatus.CONFLICT, "SURVEY_RECRUITMENT_CHANGED",
