@@ -3,6 +3,7 @@ package com.formasiserver.domain.admin.service;
 import com.formasiserver.domain.admin.dto.request.AdminReportDecisionRequest;
 import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
 import com.formasiserver.domain.admin.dto.response.AdminHelpTimeSummaryResponse;
+import com.formasiserver.domain.admin.dto.response.AdminHelpTimeTransactionListResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse.ImageAccess;
@@ -12,12 +13,15 @@ import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Count
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Item;
 import com.formasiserver.domain.helptime.repository.TimeAccountRepository;
 import com.formasiserver.domain.helptime.repository.TimeAccountRepository.BalanceSummary;
+import com.formasiserver.domain.helptime.repository.TimeTransactionQueryRepository.SystemMovement;
+import com.formasiserver.domain.helptime.repository.TimeTransactionRepository;
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.survey.entity.Report;
 import com.formasiserver.domain.survey.entity.Report.Status;
 import com.formasiserver.domain.survey.entity.ReportReason;
 import com.formasiserver.domain.survey.entity.Survey;
 import com.formasiserver.domain.survey.entity.SurveyResponse;
+import com.formasiserver.domain.survey.entity.SurveyType;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage;
 import com.formasiserver.domain.survey.infra.SurveyScreenshotStorage.SignedRead;
 import com.formasiserver.domain.survey.repository.ReportRepository;
@@ -31,6 +35,7 @@ import com.formasiserver.global.exception.ApiException;
 import com.formasiserver.global.exception.ErrorCode;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +52,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class AdminService {
 
     private static final Duration IMAGE_READ_TTL = Duration.ofMinutes(5);
+    private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
     private static final List<Status> COMPLETED_STATUSES = List.of(Status.RECLAIMED, Status.REJECTED);
 
     private final ReportRepository reportRepository;
@@ -56,6 +62,7 @@ public class AdminService {
     private final HelpTimeService helpTimeService;
     private final SurveyService surveyService;
     private final TimeAccountRepository timeAccountRepository;
+    private final TimeTransactionRepository timeTransactionRepository;
 
     @Transactional(readOnly = true)
     public AdminHelpTimeSummaryResponse getHelpTimeSummary() {
@@ -66,6 +73,34 @@ public class AdminService {
         }
         long totalMinutes = summary.getTotalMinutes();
         return new AdminHelpTimeSummaryResponse(totalMinutes, systemBalanceMinutes, totalMinutes == 0);
+    }
+
+    @Transactional(readOnly = true)
+    public AdminHelpTimeTransactionListResponse findHelpTimeTransactions(String keyword, Pageable pageable) {
+        var movements = timeTransactionRepository.findSystemMovements(keyword.strip(), pageable);
+        return new AdminHelpTimeTransactionListResponse(
+                movements.getContent().stream().map(this::toHelpTimeItem).toList(), movements.hasNext());
+    }
+
+    private AdminHelpTimeTransactionListResponse.Item toHelpTimeItem(SystemMovement movement) {
+        String system = movement.systemName() + "(시스템)";
+        String counterparty = movement.counterpartyName();
+        return new AdminHelpTimeTransactionListResponse.Item(
+                movement.createdAt().atZone(KOREA_ZONE).toOffsetDateTime(), movement.type(),
+                helpTimeTypeName(movement.type(), movement.surveyType()), movement.surveyType(),
+                movement.systemIsSender() ? system : counterparty,
+                movement.systemIsSender() ? counterparty : system, movement.minutes());
+    }
+
+    private String helpTimeTypeName(String type, SurveyType surveyType) {
+        boolean seedSurvey = surveyType == SurveyType.SIGNUP_BENEFIT || surveyType == SurveyType.CIRCULATION_SEED;
+        return switch (type) {
+            case "SIGNUP_BONUS_GRANTED" -> "신규 가입 혜택 지급";
+            case "SIGNUP_BONUS_EXPIRED" -> "혜택 기간 만료로 사라짐";
+            case "SURVEY_REGISTERED" -> seedSurvey ? "설문 등록으로 사용(시드 설문)" : null;
+            case "SURVEY_CLOSE_REFUND" -> seedSurvey ? "시드 설문 마감으로 돌려받음" : null;
+            default -> null;
+        };
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

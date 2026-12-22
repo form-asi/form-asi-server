@@ -7,6 +7,7 @@ import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
 import com.formasiserver.domain.admin.dto.request.AdminSeedResponseReclaimRequest;
 import com.formasiserver.domain.admin.dto.request.AdminSeedSurveyCreateRequest;
 import com.formasiserver.domain.admin.dto.response.AdminHelpTimeSummaryResponse;
+import com.formasiserver.domain.admin.dto.response.AdminHelpTimeTransactionListResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
@@ -34,6 +35,21 @@ public interface AdminApi {
     @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
     @ApiResponse(responseCode = "403", description = "어드민 접근 권한이 없습니다.")
     ResponseEntity<BaseResponse<AdminHelpTimeSummaryResponse>> helpTimeSummary();
+
+    @Operation(summary = "어드민 도움 시간 내역 조회", description = """
+            시스템 계정이 참여한 이동과 신규 가입 혜택 지급을 최신순으로 조회합니다.
+            신규 가입 혜택 지급의 보내는 곳은 화면 표시용 시스템 계정입니다.
+            `all=true`이면 페이지 제한 없이 검색 조건에 해당하는 행을 반환합니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "도움 시간 내역 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "페이징 값이 올바르지 않습니다.")
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "어드민 접근 권한이 없습니다.")
+    ResponseEntity<BaseResponse<AdminHelpTimeTransactionListResponse>> listHelpTimeTransactions(
+            @Parameter(description = "보낸 곳이나 받은 곳의 닉네임 또는 보관 설문 제목에 포함된 검색어") String keyword,
+            @Parameter(description = "0부터 시작하는 페이지 번호. 기본값은 0입니다.") int page,
+            @Parameter(description = "페이지당 행 수. 1~100이며 기본값은 20입니다.") int size,
+            @Parameter(description = "전체 조회 플래그. true이면 page와 size를 무시합니다.") boolean all);
 
     @Operation(summary = "시드 설문 등록", description = "폼앗이 명의로 등록하고 시스템 도움 시간을 예치합니다.")
     @ApiResponse(responseCode = "201", description = "시드 설문 등록 성공", useReturnTypeSchema = true)
