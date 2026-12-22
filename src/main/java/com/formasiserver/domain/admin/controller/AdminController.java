@@ -5,6 +5,8 @@ import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
 import com.formasiserver.domain.admin.dto.request.AdminSeedResponseReclaimRequest;
 import com.formasiserver.domain.admin.dto.request.AdminSeedSurveyCreateRequest;
 import com.formasiserver.domain.admin.dto.request.AdminTablePageRequest;
+import com.formasiserver.domain.admin.dto.response.AdminHelpTimeSummaryResponse;
+import com.formasiserver.domain.admin.dto.response.AdminHelpTimeTransactionListResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
@@ -40,6 +42,25 @@ public class AdminController implements AdminApi {
 
     private final AdminService adminService;
     private final SurveyService surveyService;
+
+    @Override
+    @GetMapping("/help-time/summary")
+    public ResponseEntity<BaseResponse<AdminHelpTimeSummaryResponse>> helpTimeSummary() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(adminService.getHelpTimeSummary()));
+    }
+
+    @Override
+    @GetMapping("/help-time/transactions")
+    public ResponseEntity<BaseResponse<AdminHelpTimeTransactionListResponse>> listHelpTimeTransactions(
+            @RequestParam(name = "keyword", defaultValue = "") String keyword,
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", defaultValue = "20") int size,
+            @RequestParam(name = "all", defaultValue = "false") boolean all) {
+        Pageable pageable = new AdminTablePageRequest(page, size, all).toPageable();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(BaseResponse.success(adminService.findHelpTimeTransactions(keyword, pageable)));
+    }
 
     @Override
     @PostMapping("/seed-surveys")
