@@ -6,6 +6,7 @@ import com.formasiserver.domain.admin.dto.request.AdminReportDecisionRequest;
 import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
 import com.formasiserver.domain.admin.dto.request.AdminSeedResponseReclaimRequest;
 import com.formasiserver.domain.admin.dto.request.AdminSeedSurveyCreateRequest;
+import com.formasiserver.domain.admin.dto.response.AdminHelpTimeSummaryResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
@@ -26,6 +27,13 @@ import org.springframework.http.ResponseEntity;
 @Tag(name = "Admin", description = "운영진 전용 API")
 @SecurityRequirement(name = BEARER_AUTH)
 public interface AdminApi {
+
+    @Operation(summary = "어드민 도움 시간 요약 조회",
+            description = "전체 계정과 설문 보관 계정의 도움 시간 합계, 시스템 계정 잔액, 합계가 0인지 반환합니다.")
+    @ApiResponse(responseCode = "200", description = "도움 시간 요약 조회 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "401", description = "유효한 Access 토큰이 필요합니다.")
+    @ApiResponse(responseCode = "403", description = "어드민 접근 권한이 없습니다.")
+    ResponseEntity<BaseResponse<AdminHelpTimeSummaryResponse>> helpTimeSummary();
 
     @Operation(summary = "시드 설문 등록", description = "폼앗이 명의로 등록하고 시스템 도움 시간을 예치합니다.")
     @ApiResponse(responseCode = "201", description = "시드 설문 등록 성공", useReturnTypeSchema = true)

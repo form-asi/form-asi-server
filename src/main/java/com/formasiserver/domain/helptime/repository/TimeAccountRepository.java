@@ -12,6 +12,20 @@ import org.springframework.data.repository.query.Param;
 
 public interface TimeAccountRepository extends JpaRepository<TimeAccount, Long> {
 
+    @Query(value = """
+            SELECT CAST(COALESCE(SUM(balance) + SUM(bonus_balance), 0) AS bigint) AS "totalMinutes",
+                   MAX(balance + bonus_balance) FILTER (WHERE owner_type = 'BONUS_ISSUER') AS "systemBalanceMinutes"
+            FROM time_account
+            """, nativeQuery = true)
+    BalanceSummary summarizeBalances();
+
+    interface BalanceSummary {
+
+        long getTotalMinutes();
+
+        Long getSystemBalanceMinutes();
+    }
+
     Optional<TimeAccount> findByUser_UserId(UUID userId);
 
     Optional<TimeAccount> findBySurvey_Id(long surveyId);

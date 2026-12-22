@@ -2,6 +2,7 @@ package com.formasiserver.domain.admin.service;
 
 import com.formasiserver.domain.admin.dto.request.AdminReportDecisionRequest;
 import com.formasiserver.domain.admin.dto.request.AdminReportFilter;
+import com.formasiserver.domain.admin.dto.response.AdminHelpTimeSummaryResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDecisionResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse.ImageAccess;
@@ -9,6 +10,8 @@ import com.formasiserver.domain.admin.dto.response.AdminReportDetailResponse.Pro
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Counts;
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Item;
+import com.formasiserver.domain.helptime.repository.TimeAccountRepository;
+import com.formasiserver.domain.helptime.repository.TimeAccountRepository.BalanceSummary;
 import com.formasiserver.domain.helptime.service.HelpTimeService;
 import com.formasiserver.domain.survey.entity.Report;
 import com.formasiserver.domain.survey.entity.Report.Status;
@@ -52,6 +55,18 @@ public class AdminService {
     private final SurveyScreenshotStorage screenshotStorage;
     private final HelpTimeService helpTimeService;
     private final SurveyService surveyService;
+    private final TimeAccountRepository timeAccountRepository;
+
+    @Transactional(readOnly = true)
+    public AdminHelpTimeSummaryResponse getHelpTimeSummary() {
+        BalanceSummary summary = timeAccountRepository.summarizeBalances();
+        Long systemBalanceMinutes = summary.getSystemBalanceMinutes();
+        if (systemBalanceMinutes == null) {
+            throw new ApiException(ErrorCode.INTERNAL_SERVER_ERROR);
+        }
+        long totalMinutes = summary.getTotalMinutes();
+        return new AdminHelpTimeSummaryResponse(totalMinutes, systemBalanceMinutes, totalMinutes == 0);
+    }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public AdminReportListResponse findReports(AdminReportFilter filter, String keyword, Pageable pageable) {
