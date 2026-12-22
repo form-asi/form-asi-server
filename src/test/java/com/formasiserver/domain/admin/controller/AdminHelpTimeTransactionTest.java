@@ -84,7 +84,8 @@ class AdminHelpTimeTransactionTest {
         persist(TimeTransaction.of(ownerAccount, regularRegistration, -50, 0));
         persist(TimeTransaction.of(generalReserve, regularRegistration, 50, 0));
         entityManager.flush();
-        jdbcTemplate.update("UPDATE time_transaction SET created_at = TIMESTAMPTZ '2026-12-20 00:00:00+00'");
+        String alignCreatedAt = "UPDATE time_transaction SET created_at = TIMESTAMPTZ '2026-12-20 00:00:00+00'";
+        jdbcTemplate.update(alignCreatedAt);
 
         mvc.perform(get(TRANSACTIONS_URL).with(user("admin").roles("ADMIN")).param("size", "2"))
                 .andExpect(status().isOk())
@@ -92,7 +93,7 @@ class AdminHelpTimeTransactionTest {
                 .andExpect(jsonPath("$.data.hasNext").value(true))
                 .andExpect(jsonPath("$.data.content.length()").value(2))
                 .andExpect(jsonPath("$.data.content[0].type").value("SURVEY_RESPONSE_RECLAIMED"))
-                .andExpect(jsonPath("$.data.content[0].typeName").isEmpty())
+                .andExpect(jsonPath("$.data.content[0].typeName").value("시드 설문 응답 보상 회수"))
                 .andExpect(jsonPath("$.data.content[1].typeName").value("혜택 기간 만료로 사라짐"));
 
         mvc.perform(get(TRANSACTIONS_URL).with(user("admin").roles("ADMIN"))
@@ -101,7 +102,7 @@ class AdminHelpTimeTransactionTest {
                 .andExpect(jsonPath("$.data.hasNext").value(true))
                 .andExpect(jsonPath("$.data.content[0].typeName").value("시드 설문 마감으로 돌려받음"))
                 .andExpect(jsonPath("$.data.content[1].type").value("SURVEY_CLOSE_REFUND"))
-                .andExpect(jsonPath("$.data.content[1].typeName").isEmpty())
+                .andExpect(jsonPath("$.data.content[1].typeName").value("일반 설문의 만료된 혜택을 돌려받음"))
                 .andExpect(jsonPath("$.data.content[1].surveyType").value("GENERAL"))
                 .andExpect(jsonPath("$.data.content[1].from").value("보관: 일반 설문"))
                 .andExpect(jsonPath("$.data.content[1].to").value("시간운영(시스템)"))
@@ -130,6 +131,23 @@ class AdminHelpTimeTransactionTest {
         mvc.perform(get(TRANSACTIONS_URL).with(user("admin").roles("ADMIN")).param("keyword", "일반등록자"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content").isEmpty());
+
+        var generalResponse = persist(SurveyResponse.start(general, respondent, Instant.now()));
+        var seedSlotRefund = persist(TimeTransfer.forSurveyCloseRefund(seed.getId(), response.getId()));
+        persist(TimeTransaction.of(seedReserve, seedSlotRefund, -15, 0));
+        persist(TimeTransaction.of(issuer, seedSlotRefund, 15, 0));
+        var generalSlotRefund = persist(TimeTransfer.forSurveyCloseRefund(general.getId(), generalResponse.getId()));
+        persist(TimeTransaction.of(generalReserve, generalSlotRefund, 0, -10));
+        persist(TimeTransaction.of(issuer, generalSlotRefund, 10, 0));
+        entityManager.flush();
+        jdbcTemplate.update(alignCreatedAt);
+
+        mvc.perform(get(TRANSACTIONS_URL).with(user("admin").roles("ADMIN")).param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].type").value("SURVEY_SLOT_EXPIRED_REFUND"))
+                .andExpect(jsonPath("$.data.content[0].typeName").value("일반 설문의 만료된 혜택을 돌려받음"))
+                .andExpect(jsonPath("$.data.content[1].type").value("SURVEY_SLOT_EXPIRED_REFUND"))
+                .andExpect(jsonPath("$.data.content[1].typeName").value("시드 설문 슬롯 만료로 돌려받음"));
 
         assertThat(jdbcTemplate.queryForList("""
                 SELECT account.owner_type

@@ -94,11 +94,14 @@ public class AdminService {
 
     private String helpTimeTypeName(String type, SurveyType surveyType) {
         boolean seedSurvey = surveyType == SurveyType.SIGNUP_BENEFIT || surveyType == SurveyType.CIRCULATION_SEED;
+        String generalSurveyRefund = surveyType == SurveyType.GENERAL ? "일반 설문의 만료된 혜택을 돌려받음" : null;
         return switch (type) {
             case "SIGNUP_BONUS_GRANTED" -> "신규 가입 혜택 지급";
             case "SIGNUP_BONUS_EXPIRED" -> "혜택 기간 만료로 사라짐";
             case "SURVEY_REGISTERED" -> seedSurvey ? "설문 등록으로 사용(시드 설문)" : null;
-            case "SURVEY_CLOSE_REFUND" -> seedSurvey ? "시드 설문 마감으로 돌려받음" : null;
+            case "SURVEY_CLOSE_REFUND" -> seedSurvey ? "시드 설문 마감으로 돌려받음" : generalSurveyRefund;
+            case "SURVEY_SLOT_EXPIRED_REFUND" -> seedSurvey ? "시드 설문 슬롯 만료로 돌려받음" : generalSurveyRefund;
+            case "SURVEY_RESPONSE_RECLAIMED" -> seedSurvey ? "시드 설문 응답 보상 회수" : null;
             default -> null;
         };
     }
