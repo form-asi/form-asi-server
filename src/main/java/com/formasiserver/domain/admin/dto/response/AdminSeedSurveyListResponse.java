@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 
 public record AdminSeedSurveyListResponse(List<Item> content, boolean hasNext) {
 
+    @Schema(name = "AdminSeedSurveyListItem")
     public record Item(
             long surveyId,
             SurveyType surveyType,

@@ -8,6 +8,7 @@ import org.jspecify.annotations.Nullable;
 
 public record AdminHelpTimeTransactionListResponse(List<Item> content, boolean hasNext) {
 
+    @Schema(name = "AdminHelpTimeTransactionItem")
     public record Item(
             @Schema(description = "한국 시간으로 표시한 기준 원장 행의 기록 시각")
             OffsetDateTime createdAt,
