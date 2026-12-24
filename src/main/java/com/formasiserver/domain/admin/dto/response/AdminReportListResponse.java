@@ -16,6 +16,7 @@ public record AdminReportListResponse(
     public record Counts(long all, long pendingReview, long completed) {
     }
 
+    @Schema(name = "AdminReportListItem")
     public record Item(
             long reportId,
             Instant reportedAt,
