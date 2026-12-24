@@ -28,7 +28,8 @@ public record AdminSeedSurveyListResponse(List<Item> content, boolean hasNext) {
     public record Target(
             @Nullable Integer minAge,
             @Nullable Integer maxAge,
-            @Schema(description = "대상을 제한하는 프로필 조건. 조건이 없으면 빈 객체입니다.")
+            @Schema(description = "대상을 제한하는 프로필 조건. 조건이 없으면 빈 객체입니다.",
+                    example = "{\"GENDER\":[\"FEMALE\"],\"REGION\":[\"SEOUL\"]}")
             Map<String, List<String>> conditions,
             @Nullable String description
     ) {
