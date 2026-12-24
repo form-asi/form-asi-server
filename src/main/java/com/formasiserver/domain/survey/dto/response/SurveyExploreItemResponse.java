@@ -14,6 +14,7 @@ public record SurveyExploreItemResponse(
         int payMinutes,
         @Nullable Integer minAge,
         @Nullable Integer maxAge,
+        @Schema(example = "{\"GENDER\":[\"FEMALE\"],\"REGION\":[\"SEOUL\"]}")
         Map<String, List<String>> targetConditions,
         @Nullable String targetDescription,
         Recruitment recruitment,

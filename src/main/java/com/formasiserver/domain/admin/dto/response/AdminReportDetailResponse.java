@@ -1,6 +1,7 @@
 package com.formasiserver.domain.admin.dto.response;
 
 import com.formasiserver.domain.admin.dto.response.AdminReportListResponse.Item;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,7 @@ public record AdminReportDetailResponse(
         String externalUrl,
         @Nullable Integer minAge,
         @Nullable Integer maxAge,
+        @Schema(example = "{\"GENDER\":[\"FEMALE\"],\"REGION\":[\"SEOUL\"]}")
         Map<String, List<String>> targetConditions,
         @Nullable String targetDescription,
         @Nullable String rewardDescription,
